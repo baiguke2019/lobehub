@@ -1,95 +1,141 @@
 import { getLobehubSkillProviderById } from '@lobechat/const';
-import { enableMapSet, produce } from 'immer';
-import useSWR, { type SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
+import { produce } from 'immer';
 
+import {
+  cacheScope,
+  createReplicaSlice,
+  linkReplicaEntity,
+  recordLens,
+  type ReplicaLens,
+  type ReplicaSyncResult,
+} from '@/libs/replica';
 import { toolsClient } from '@/libs/trpc/client';
+import { type StoreSetter } from '@/store/types';
+import { useUserStore } from '@/store/user';
+import { authSelectors } from '@/store/user/selectors';
+import { isSkillConnectionError } from '@/types/skillConnectionError';
+import { type ConnectorActionError, toConnectorActionError } from '@/utils/connectorActionError';
 import { setNamespace } from '@/utils/storeDebug';
 
 import { type ToolStore } from '../../store';
 import { type LobehubSkillStoreState } from './initialState';
 import {
+  createLobehubSkillLocalIntent,
+  LOBEHUB_SKILL_SERVERS_KEY,
+  type LobehubSkillLocalIntent,
+  lobehubSkillProviderToolsResource,
+  lobehubSkillServersEntity,
+  lobehubSkillServersResource,
+  mapProviderTools,
+  mergeLobehubSkillServers,
+} from './projection';
+import {
   type CallLobehubSkillToolParams,
   type CallLobehubSkillToolResult,
   type LobehubSkillServer,
-  LobehubSkillStatus,
   type LobehubSkillTool,
 } from './types';
-
-enableMapSet();
+import { LobehubSkillStatus } from './types';
 
 const n = setNamespace('lobehubSkillStore');
 
 /**
  * LobeHub Skill Store Actions
  */
-export interface LobehubSkillStoreAction {
-  /**
-   * Call LobeHub Skill tool
-   */
-  callLobehubSkillTool: (params: CallLobehubSkillToolParams) => Promise<CallLobehubSkillToolResult>;
 
-  /**
-   * Get single Provider connection status
-   * @param provider - Provider ID (e.g., 'linear')
-   */
-  checkLobehubSkillStatus: (provider: string) => Promise<LobehubSkillServer | undefined>;
+/** The connections list is one entry, so every sync shares these params. */
+const SERVERS_PARAMS = {} as Record<string, never>;
 
-  /**
-   * Get Provider authorization info (URL, code, expiration time)
-   * @param provider - Provider ID (e.g., 'linear')
-   * @param options - Optional scopes and redirectUri
-   * @returns Authorization URL and related info
-   */
-  getLobehubSkillAuthorizeUrl: (
-    provider: string,
-    options?: { redirectUri?: string; scopes?: string[] },
-  ) => Promise<{ authorizeUrl: string; code: string; expiresIn: number }>;
+/**
+ * The connections list keeps its long-standing flat `lobehubSkillServers` field
+ * as the replica view, so every selector reads what it did. `undefined` means
+ * "not loaded yet": the engine only hydrates an empty slot, so an empty-array
+ * default would read as a real value and block the persisted row.
+ */
+const serversLens: ReplicaLens<ToolStore, LobehubSkillServer[]> = {
+  clear: () => ({ lobehubSkillServers: undefined }),
+  get: (state) => state.lobehubSkillServers,
+  keys: (state) => (state.lobehubSkillServers ? [LOBEHUB_SKILL_SERVERS_KEY] : []),
+  set: (_state, _key, data) => ({ lobehubSkillServers: data }),
+};
 
+/** The connections sync, plus the `mutate` alias the skills surfaces call. */
+export interface LobehubSkillConnectionsSyncResult extends ReplicaSyncResult {
   /**
-   * Internal method: Update Server status
+   * Nothing has been painted yet (no persisted row, no response) and a sync is
+   * in flight. This is the `isLoading` the callers gated on before the replica
+   * — it must stay on the public surface: a caller that reads "un-loaded" as
+   * "empty" would flash a false state on a cold start (see `ToolAuthAlert`).
    */
-  internal_updateLobehubSkillServer: (
-    provider: string,
-    update: Partial<LobehubSkillServer>,
-  ) => void;
-
-  /**
-   * Refresh Provider Token (if supported)
-   * @param provider - Provider ID
-   */
-  refreshLobehubSkillToken: (provider: string) => Promise<boolean>;
-
-  /**
-   * Refresh Provider tool list
-   * @param provider - Provider ID
-   */
-  refreshLobehubSkillTools: (provider: string) => Promise<void>;
-
-  /**
-   * Disconnect Provider connection
-   * @param provider - Provider ID
-   */
-  revokeLobehubSkill: (provider: string) => Promise<void>;
-
-  /**
-   * Use SWR to fetch user's all connection statuses
-   * @param enabled - Whether to enable fetching
-   */
-  useFetchLobehubSkillConnections: (enabled: boolean) => SWRResponse<LobehubSkillServer[]>;
+  isLoading: boolean;
+  /** Alias of `revalidate`, kept for the existing "reload skills" control. */
+  mutate: () => Promise<unknown>;
 }
 
-export const createLobehubSkillStoreSlice: StateCreator<
-  ToolStore,
-  [['zustand/devtools', never]],
-  [],
-  LobehubSkillStoreAction
-> = (set, get) => ({
-  callLobehubSkillTool: async (params) => {
-    const { provider, toolName, args } = params;
+type Setter = StoreSetter<ToolStore>;
+export const createLobehubSkillStoreSlice = (set: Setter, get: () => ToolStore, _api?: unknown) =>
+  new LobehubSkillStoreActionImpl(set, get, _api);
+
+export class LobehubSkillStoreActionImpl {
+  readonly #get: () => ToolStore;
+  #intent = createLobehubSkillLocalIntent();
+  #intentScope?: string;
+  /**
+   * One provider's tool catalog, keyed by provider id — the replica view the
+   * skill detail surfaces render from.
+   */
+  readonly #providerTools;
+  /**
+   * The user's connected providers — a `local-replica` list, so the
+   * persisted row paints before the network answers and a connect / revoke shows
+   * on the row at once.
+   */
+  readonly #servers;
+  /** Entity handle so per-provider changes reach every place holding the row. */
+  readonly #server;
+  readonly #set: Setter;
+
+  constructor(set: Setter, get: () => ToolStore, _api?: unknown) {
+    void _api;
+    this.#set = set;
+    this.#get = get;
+    this.#servers = createReplicaSlice(lobehubSkillServersResource, {
+      actionPrefix: 'lobehubSkillServers',
+      entity: lobehubSkillServersEntity,
+      fetcher: () => this.#fetchServers(),
+      get,
+      // A list response replaces the whole value; merge local intent the
+      // response predates so an in-flight sync cannot drop a just-connected
+      // provider or resurrect a just-revoked one. The confirmed value is passed
+      // in too, so a response without a tool catalog keeps the tools the row
+      // already holds (see `mergeLobehubSkillServers`).
+      merge: (incoming, confirmed) =>
+        mergeLobehubSkillServers(incoming, this.#localIntent(), confirmed),
+      set,
+      stateKey: 'lobehubSkillServersReplica',
+      view: serversLens,
+    });
+    this.#server = linkReplicaEntity<LobehubSkillServer>([this.#servers]);
+    this.#providerTools = createReplicaSlice(lobehubSkillProviderToolsResource, {
+      actionPrefix: 'lobehubSkillProviderTools',
+      fetcher: async (provider) => {
+        const response = await toolsClient.market.connectListTools.query({ provider });
+        return mapProviderTools(response.tools);
+      },
+      get,
+      set,
+      stateKey: 'lobehubSkillToolsReplica',
+      view: recordLens<ToolStore, LobehubSkillTool[]>('lobehubSkillToolsMap'),
+    });
+  }
+
+  callLobehubSkillTool = async (
+    params: CallLobehubSkillToolParams,
+  ): Promise<CallLobehubSkillToolResult> => {
+    const { provider, toolName, args, topicId } = params;
     const toolId = `${provider}:${toolName}`;
 
-    set(
+    this.#set(
       produce((draft: LobehubSkillStoreState) => {
         draft.lobehubSkillExecutingToolIds.add(toolId);
       }),
@@ -102,9 +148,10 @@ export const createLobehubSkillStoreSlice: StateCreator<
         args,
         provider,
         toolName,
+        topicId,
       });
 
-      set(
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
           draft.lobehubSkillExecutingToolIds.delete(toolId);
         }),
@@ -112,11 +159,29 @@ export const createLobehubSkillStoreSlice: StateCreator<
         n('callLobehubSkillTool/success'),
       );
 
+      if (response.success === false) {
+        const responseError = (response as any).error;
+        let dataMessage: string | undefined;
+
+        if (typeof response.data === 'string') {
+          dataMessage = response.data;
+        } else if (response.data !== undefined && response.data !== null) {
+          dataMessage = JSON.stringify(response.data);
+        }
+
+        return {
+          data: response.data,
+          error: responseError?.message || dataMessage || 'LobeHub Skill call failed',
+          errorCode: responseError?.code,
+          success: false,
+        };
+      }
+
       return { data: response.data, success: true };
     } catch (error) {
       console.error('[LobehubSkill] Failed to call tool:', error);
 
-      set(
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
           draft.lobehubSkillExecutingToolIds.delete(toolId);
         }),
@@ -126,7 +191,9 @@ export const createLobehubSkillStoreSlice: StateCreator<
 
       const errorMessage = error instanceof Error ? error.message : String(error);
 
-      if (errorMessage.includes('NOT_CONNECTED') || errorMessage.includes('TOKEN_EXPIRED')) {
+      // The server flags a missing / expired connection as PRECONDITION_FAILED plus a
+      // discriminator in errorData; its message is human text, never the code.
+      if (isSkillConnectionError(error)) {
         return {
           error: errorMessage,
           errorCode: 'NOT_CONNECTED',
@@ -139,10 +206,10 @@ export const createLobehubSkillStoreSlice: StateCreator<
         success: false,
       };
     }
-  },
+  };
 
-  checkLobehubSkillStatus: async (provider) => {
-    set(
+  checkLobehubSkillStatus = async (provider: string): Promise<LobehubSkillServer | undefined> => {
+    this.#set(
       produce((draft: LobehubSkillStoreState) => {
         draft.lobehubSkillLoadingIds.add(provider);
       }),
@@ -170,16 +237,10 @@ export const createLobehubSkillStoreSlice: StateCreator<
         tokenExpiresAt: response.connection?.tokenExpiresAt,
       };
 
-      set(
+      this.#upsertServer(server);
+
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
-          const existingIndex = draft.lobehubSkillServers.findIndex(
-            (s) => s.identifier === provider,
-          );
-          if (existingIndex >= 0) {
-            draft.lobehubSkillServers[existingIndex] = server;
-          } else {
-            draft.lobehubSkillServers.push(server);
-          }
           draft.lobehubSkillLoadingIds.delete(provider);
         }),
         false,
@@ -187,14 +248,14 @@ export const createLobehubSkillStoreSlice: StateCreator<
       );
 
       if (server.isConnected) {
-        get().refreshLobehubSkillTools(provider);
+        this.#get().refreshLobehubSkillTools(provider);
       }
 
       return server;
     } catch (error) {
       console.error('[LobehubSkill] Failed to check status:', error);
 
-      set(
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
           draft.lobehubSkillLoadingIds.delete(provider);
         }),
@@ -204,9 +265,12 @@ export const createLobehubSkillStoreSlice: StateCreator<
 
       return undefined;
     }
-  },
+  };
 
-  getLobehubSkillAuthorizeUrl: async (provider, options) => {
+  getLobehubSkillAuthorizeUrl = async (
+    provider: string,
+    options?: { redirectUri?: string; scopes?: string[] },
+  ): Promise<{ authorizeUrl: string; code: string; expiresIn: number }> => {
     const response = await toolsClient.market.connectGetAuthorizeUrl.query({
       provider,
       redirectUri: options?.redirectUri,
@@ -218,30 +282,21 @@ export const createLobehubSkillStoreSlice: StateCreator<
       code: response.code,
       expiresIn: response.expiresIn,
     };
-  },
+  };
 
-  internal_updateLobehubSkillServer: (provider, update) => {
-    set(
-      produce((draft: LobehubSkillStoreState) => {
-        const serverIndex = draft.lobehubSkillServers.findIndex((s) => s.identifier === provider);
-        if (serverIndex >= 0) {
-          draft.lobehubSkillServers[serverIndex] = {
-            ...draft.lobehubSkillServers[serverIndex],
-            ...update,
-          };
-        }
-      }),
-      false,
-      n('internal_updateLobehubSkillServer'),
-    );
-  },
+  internal_updateLobehubSkillServer = (
+    provider: string,
+    update: Partial<LobehubSkillServer>,
+  ): void => {
+    this.#server.update(provider, (server) => ({ ...server, ...update }));
+  };
 
-  refreshLobehubSkillToken: async (provider) => {
+  refreshLobehubSkillToken = async (provider: string): Promise<boolean> => {
     try {
       const response = await toolsClient.market.connectRefresh.mutate({ provider });
 
       if (response.refreshed) {
-        get().internal_updateLobehubSkillServer(provider, {
+        this.#get().internal_updateLobehubSkillServer(provider, {
           status: LobehubSkillStatus.CONNECTED,
           tokenExpiresAt: response.connection?.tokenExpiresAt,
         });
@@ -252,31 +307,27 @@ export const createLobehubSkillStoreSlice: StateCreator<
       console.error('[LobehubSkill] Failed to refresh token:', error);
       return false;
     }
-  },
+  };
 
-  refreshLobehubSkillTools: async (provider) => {
+  refreshLobehubSkillTools = async (provider: string): Promise<void> => {
     try {
       const response = await toolsClient.market.connectListTools.query({ provider });
 
-      set(
-        produce((draft: LobehubSkillStoreState) => {
-          const serverIndex = draft.lobehubSkillServers.findIndex((s) => s.identifier === provider);
-          if (serverIndex >= 0) {
-            draft.lobehubSkillServers[serverIndex].tools = response.tools as LobehubSkillTool[];
-          }
-        }),
-        false,
-        n('refreshLobehubSkillTools/success'),
-      );
+      this.#server.update(provider, (server) => ({
+        ...server,
+        tools: response.tools as LobehubSkillTool[],
+      }));
     } catch (error) {
       console.error('[LobehubSkill] Failed to refresh tools:', error);
     }
-  },
+  };
 
-  revokeLobehubSkill: async (provider) => {
-    set(
+  revokeLobehubSkill = async (provider: string): Promise<void> => {
+    const scope = cacheScope.get();
+    this.#set(
       produce((draft: LobehubSkillStoreState) => {
         draft.lobehubSkillLoadingIds.add(provider);
+        delete draft.lobehubSkillErrors[provider];
       }),
       false,
       n('revokeLobehubSkill/start'),
@@ -285,11 +336,15 @@ export const createLobehubSkillStoreSlice: StateCreator<
     try {
       await toolsClient.market.connectRevoke.mutate({ provider });
 
-      set(
+      // Drop the row locally, and keep a list response that was already in
+      // flight from bringing the revoked provider back.
+      const intent = this.#localIntent();
+      intent.added.delete(provider);
+      intent.removed.add(provider);
+      this.#server.remove(provider);
+
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
-          draft.lobehubSkillServers = draft.lobehubSkillServers.filter(
-            (s) => s.identifier !== provider,
-          );
           draft.lobehubSkillLoadingIds.delete(provider);
         }),
         false,
@@ -298,63 +353,130 @@ export const createLobehubSkillStoreSlice: StateCreator<
     } catch (error) {
       console.error('[LobehubSkill] Failed to revoke:', error);
 
-      set(
+      this.#set(
         produce((draft: LobehubSkillStoreState) => {
           draft.lobehubSkillLoadingIds.delete(provider);
+          // Kept on the row, so the failure stays visible after any toast is gone.
+          if (cacheScope.get() === scope)
+            draft.lobehubSkillErrors[provider] = {
+              ...toConnectorActionError('remove', error),
+              scope,
+            };
         }),
         false,
         n('revokeLobehubSkill/error'),
       );
     }
-  },
+  };
 
-  useFetchLobehubSkillConnections: (enabled) =>
-    useSWR<LobehubSkillServer[]>(
-      enabled ? 'fetchLobehubSkillConnections' : null,
-      async () => {
-        const response = await toolsClient.market.connectListConnections.query();
+  /** Record (or clear, with `undefined`) the last failed write of a provider row. */
+  setLobehubSkillError = (provider: string, error: ConnectorActionError | undefined): void => {
+    if (!error && !this.#get().lobehubSkillErrors[provider]) return;
 
-        // Debug logging
+    this.#set(
+      produce((draft: LobehubSkillStoreState) => {
+        if (error) draft.lobehubSkillErrors[provider] = { ...error, scope: cacheScope.get() };
+        else delete draft.lobehubSkillErrors[provider];
+      }),
+      false,
+      n('setLobehubSkillError'),
+    );
+  };
 
-        return response.connections.map((conn: any) => {
-          // Debug logging for each connection
+  /**
+   * Fetch orchestration only; read the tools through `lobehubSkillToolsMap`.
+   * One replica entry per provider, so switching providers paints the cached
+   * tools and the network only confirms.
+   */
+  useFetchProviderTools = (provider: string | undefined): ReplicaSyncResult =>
+    this.#providerTools.useSync(provider ?? null, { revalidateOnFocus: false });
 
-          // Get provider config from local definition for correct display name
-          const providerConfig = getLobehubSkillProviderById(conn.providerId);
-          return {
-            cachedAt: Date.now(),
-            icon: conn.icon,
-            identifier: conn.providerId,
-            isConnected: true,
-            // Use local config label (e.g., "Linear") instead of API's providerName (which is user's name on that service)
-            name: providerConfig?.label || conn.providerId,
-            providerUsername: conn.providerUsername,
-            scopes: conn.scopes,
-            status: LobehubSkillStatus.CONNECTED,
-            tokenExpiresAt: conn.tokenExpiresAt,
-          };
-        });
+  /**
+   * Fetch orchestration only; read the list through `lobehubSkillSelectors`.
+   * The persisted row paints the first frame, and a connect / revoke is folded
+   * into the same replica entry the surfaces already read.
+   */
+  useFetchLobehubSkillConnections = (enabled: boolean): LobehubSkillConnectionsSyncResult => {
+    const isSignedIn = useUserStore(authSelectors.isLogin);
+
+    const sync = this.#servers.useSync(SERVERS_PARAMS, {
+      enabled: enabled && isSignedIn,
+      onSuccess: (servers) => {
+        // The connections response carries no tools; fill each connected
+        // provider's catalog so the agent tool list can resolve them.
+        for (const server of servers) {
+          this.#get().refreshLobehubSkillTools(server.identifier);
+        }
       },
-      {
-        fallbackData: [],
-        onSuccess: (data) => {
-          if (data.length > 0) {
-            set(
-              produce((draft: LobehubSkillStoreState) => {
-                const existingIds = new Set(draft.lobehubSkillServers.map((s) => s.identifier));
-                const newServers = data.filter((s) => !existingIds.has(s.identifier));
-                draft.lobehubSkillServers = [...draft.lobehubSkillServers, ...newServers];
-              }),
-              false,
-              n('useFetchLobehubSkillConnections'),
-            );
+      revalidateOnFocus: false,
+    });
 
-            for (const server of data) {
-              get().refreshLobehubSkillTools(server.identifier);
-            }
-          }
-        },
-        revalidateOnFocus: false,
-      },
-    ),
-});
+    // `isLoading` in the pre-replica sense: the list has not been painted yet
+    // (neither the persisted row nor a response) and a sync is in flight. It is
+    // read through the view instead of `isHydrated`, because hydration resolves
+    // just after mount even when there is nothing stored — gating on it would
+    // re-open the cold-start false state this flag exists to prevent.
+    const isLoading = this.#get().lobehubSkillServers === undefined && sync.isValidating;
+
+    return { ...sync, isLoading, mutate: sync.revalidate };
+  };
+
+  /**
+   * Local intent of the active identity. Kept per scope: the intent is about
+   * this user's unsynced writes, so a workspace / user switch starts clean
+   * rather than carrying the previous identity's pending rows over.
+   */
+  #localIntent = (): LobehubSkillLocalIntent => {
+    const scope = cacheScope.get();
+    if (scope !== this.#intentScope) {
+      this.#intentScope = scope;
+      this.#intent = createLobehubSkillLocalIntent();
+    }
+    return this.#intent;
+  };
+
+  /** Replace the row in place (by identifier) or append the new one. */
+  #upsertServer = (server: LobehubSkillServer): void => {
+    // The two intents are mutually exclusive per provider: a fresh write
+    // supersedes a pending revoke, so a re-connect inside the race window is
+    // never hidden by the previous revoke.
+    const intent = this.#localIntent();
+    intent.removed.delete(server.identifier);
+    // The row survives a list response that was already in flight when it was
+    // written (see `mergeLobehubSkillServers`).
+    intent.added.set(server.identifier, server);
+    this.#servers.update(LOBEHUB_SKILL_SERVERS_KEY, (servers) => {
+      const list = servers ?? [];
+      const index = list.findIndex((s) => s.identifier === server.identifier);
+      if (index < 0) return [...list, server];
+      return list.map((s, i) => (i === index ? { ...s, ...server } : s));
+    });
+  };
+
+  /** The user's connected providers (`connectListConnections`). */
+  #fetchServers = async (): Promise<LobehubSkillServer[]> => {
+    const response = await toolsClient.market.connectListConnections.query();
+
+    return response.connections.map((conn: any) => {
+      // Get provider config from local definition for correct display name
+      const providerConfig = getLobehubSkillProviderById(conn.providerId);
+      return {
+        cachedAt: Date.now(),
+        icon: conn.icon,
+        identifier: conn.providerId,
+        isConnected: true,
+        // Use local config label (e.g., "Linear") instead of API's providerName (which is user's name on that service)
+        name: providerConfig?.label || conn.providerId,
+        providerUsername: conn.providerUsername,
+        scopes: conn.scopes,
+        status: LobehubSkillStatus.CONNECTED,
+        tokenExpiresAt: conn.tokenExpiresAt,
+      };
+    });
+  };
+}
+
+export type LobehubSkillStoreAction = Pick<
+  LobehubSkillStoreActionImpl,
+  keyof LobehubSkillStoreActionImpl
+>;

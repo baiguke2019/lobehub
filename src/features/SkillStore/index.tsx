@@ -2,28 +2,22 @@
 
 import { createModal } from '@lobehub/ui';
 import { t } from 'i18next';
-import { MemoryRouter } from 'react-router-dom';
+import type { ReactNode } from 'react';
 
 import { isDesktop } from '@/const/version';
 import { MarketAuthProvider } from '@/layout/AuthProvider/MarketAuth';
 
+import { MarketSkillStoreContent } from './MarketSkillStoreContent';
 import { SkillStoreContent } from './SkillStoreContent';
 
-export const createSkillStoreModal = () =>
+const openStore = (content: ReactNode) =>
   createModal({
-    allowFullscreen: true,
-    children: (
-      <MemoryRouter>
-        <MarketAuthProvider isDesktop={isDesktop}>
-          <SkillStoreContent />
-        </MarketAuthProvider>
-      </MemoryRouter>
-    ),
-    destroyOnHidden: false,
+    content: <MarketAuthProvider isDesktop={isDesktop}>{content}</MarketAuthProvider>,
     footer: null,
-    styles: {
-      body: { overflow: 'hidden', padding: 0 },
-    },
     title: t('skillStore.title', { ns: 'setting' }),
     width: 'min(80%, 800px)',
   });
+
+export const createSkillStoreModal = () => openStore(<SkillStoreContent />);
+
+export const createMarketSkillStoreModal = () => openStore(<MarketSkillStoreContent />);

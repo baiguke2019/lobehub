@@ -1,13 +1,14 @@
 import { renderPlaceholderTemplate } from '@lobechat/context-engine';
+import { RequestTrigger } from '@lobechat/types';
 import { z } from 'zod';
 
 import { userPersonaPrompt } from '../prompts';
-import {
+import type {
   PersonaExtractorOptions,
   PersonaTemplateProps,
   UserPersonaExtractionResult,
 } from '../types';
-import { BaseMemoryExtractor } from './base';
+import { BaseMemoryExtractor, parseModelOutput } from './base';
 
 const resultSchema = z.object({
   diff: z.string().optional(),
@@ -40,7 +41,6 @@ export class UserPersonaExtractor extends BaseMemoryExtractor<
     return undefined;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   protected getTools(_options: PersonaTemplateProps) {
     return [
       {
@@ -116,11 +116,14 @@ export class UserPersonaExtractor extends BaseMemoryExtractor<
       { content: userPrompt, role: 'user' as const },
     ];
 
-    const result = (await this.runtime.generateObject({
-      messages,
-      model: this.model,
-      tools: this.getTools(options || {}),
-    })) as unknown;
+    const result = (await this.runtime.generateObject(
+      {
+        messages,
+        model: this.model,
+        tools: this.getTools(options || {}),
+      },
+      { metadata: { trigger: RequestTrigger.Memory } },
+    )) as unknown;
 
     if (Array.isArray(result)) {
       const firstCall = result[0];
@@ -129,10 +132,10 @@ export class UserPersonaExtractor extends BaseMemoryExtractor<
           ? JSON.parse(firstCall.arguments || '{}')
           : firstCall?.arguments;
 
-      return resultSchema.parse(args || {});
+      return parseModelOutput(resultSchema, args || {}, this.agent, this.model);
     }
 
-    return resultSchema.parse(result);
+    return parseModelOutput(resultSchema, result, this.agent, this.model);
   }
 
   async structuredCall(options?: PersonaExtractorOptions): Promise<UserPersonaExtractionResult> {

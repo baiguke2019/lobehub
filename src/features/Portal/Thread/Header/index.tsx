@@ -1,49 +1,45 @@
-import { ActionIcon, Flexbox } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
-import { ArrowLeftRight, XIcon } from 'lucide-react';
+import { ActionIcon } from '@lobehub/ui';
+import { ArrowLeftRight } from 'lucide-react';
 import { memo } from 'react';
+import { useTranslation } from 'react-i18next';
 
-import NavHeader from '@/features/NavHeader';
+import PortalHeader from '@/features/Portal/components/Header';
 import { useChatStore } from '@/store/chat';
+import { useHeaderActionSize } from '@/styles/density';
 
 import Title from './Title';
 
-const Header = memo(() => {
-  const [hasPortal, portalThreadId, closeThreadPortal, switchThread] = useChatStore((s) => [
-    !!s.portalThreadId,
+const Header = memo<{ onClose?: () => void }>(({ onClose }) => {
+  const headerActionSize = useHeaderActionSize(true);
+  const { t } = useTranslation('thread');
+  const [portalThreadId, closeThreadPortal, switchThread] = useChatStore((s) => [
     s.portalThreadId,
     s.closeThreadPortal,
     s.switchThread,
   ]);
 
   return (
-    <NavHeader
-      left={<Title />}
-      paddingBlock={6}
-      paddingInline={8}
-      right={
-        <Flexbox gap={4} horizontal>
-          {hasPortal && (
-            <ActionIcon
-              icon={ArrowLeftRight}
-              onClick={() => {
-                if (!portalThreadId) return;
-
-                switchThread(portalThreadId);
-                closeThreadPortal();
-              }}
-              size={'small'}
-            />
-          )}
-          <ActionIcon icon={XIcon} onClick={closeThreadPortal} size={'small'} />
-        </Flexbox>
+    <PortalHeader
+      title={<Title />}
+      rightExtra={
+        portalThreadId && (
+          <ActionIcon
+            aria-label={t('portal.openInMain')}
+            icon={ArrowLeftRight}
+            size={headerActionSize}
+            title={t('portal.openInMain')}
+            onClick={() => {
+              switchThread(portalThreadId);
+              closeThreadPortal();
+            }}
+          />
+        )
       }
-      showTogglePanelButton={false}
-      style={{
-        borderBottom: `1px solid ${cssVar.colorBorderSecondary}`,
-      }}
+      onClose={onClose ?? closeThreadPortal}
     />
   );
 });
+
+Header.displayName = 'PortalThreadHeader';
 
 export default Header;

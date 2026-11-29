@@ -10,14 +10,15 @@
   },
   "main": "./src/index.ts",
   "dependencies": {
-    "@lobechat/builtin-tool-agent-builder": "workspace:*"
+    "@lobechat/agent-manager-runtime": "workspace:*",
+    "@lobechat/builtin-tool-agent-builder": "workspace:*",
+    "@lobechat/business-const": "workspace:*"
   },
   "devDependencies": {
     "@lobechat/types": "workspace:*"
   },
   "peerDependencies": {
-    "@lobehub/ui": "^4",
-    "antd": "^6",
+    "@lobehub/ui": "^6.0.4",
     "lucide-react": "*",
     "react": "*",
     "react-i18next": "*"

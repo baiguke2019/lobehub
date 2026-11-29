@@ -1,50 +1,52 @@
 'use client';
 
-import { memo, useCallback } from 'react';
+import { memo, type ReactNode, useCallback } from 'react';
 
 import { PageEditor } from '@/features/PageEditor';
+import { invalidateDocumentMutation } from '@/services/document/invalidation';
 import { pageSelectors, usePageStore } from '@/store/page';
 
 interface PageExplorerProps {
+  /** Forwarded to PageEditor. */
+  fullWidthHeader?: boolean;
+  /**
+   * Custom header slot. `null` hides the editor header entirely; any node
+   * replaces the built-in `<Header />`. Forwarded to PageEditor.
+   */
+  header?: ReactNode | null;
   pageId: string;
+  /** Forwarded to PageEditor. Mobile has no room for the copilot / comments panel. */
+  rightPanel?: boolean;
 }
 
 /**
  * Dedicated for the /page route
  *
- * Work together with a sidebar src/app/[variants]/(main)/page/_layout/Body/index.tsx
+ * Work together with a sidebar @/features/Pages/PageLayout/Body
  */
-const PageExplorer = memo<PageExplorerProps>(({ pageId }) => {
-  const updatePageOptimistically = usePageStore((s) => s.updatePageOptimistically);
-
+const PageExplorer = memo<PageExplorerProps>(({ pageId, header, fullWidthHeader, rightPanel }) => {
   // Get document title and emoji from PageStore
   const document = usePageStore(pageSelectors.getDocumentById(pageId));
   const title = document?.title;
   const emoji = document?.metadata?.emoji as string | undefined;
 
-  // Optimistic update handlers for title and emoji
-  const handleTitleChange = useCallback(
-    (newTitle: string) => {
-      updatePageOptimistically(pageId, { title: newTitle });
-    },
-    [pageId, updatePageOptimistically],
-  );
-
-  const handleEmojiChange = useCallback(
-    (newEmoji: string | undefined) => {
-      updatePageOptimistically(pageId, { emoji: newEmoji });
-    },
-    [pageId, updatePageOptimistically],
-  );
+  // PageEditor has already persisted the metadata. Only refresh its readers:
+  // a second rename would advance the server version behind the editor's back.
+  const handleMetadataSaved = useCallback(() => {
+    void invalidateDocumentMutation({ documentId: pageId, refreshDocumentEditor: false });
+  }, [pageId]);
 
   return (
     <PageEditor
       emoji={emoji}
+      fullWidthHeader={fullWidthHeader}
+      header={header}
       key={pageId}
-      onEmojiChange={handleEmojiChange}
-      onTitleChange={handleTitleChange}
       pageId={pageId}
+      rightPanel={rightPanel}
       title={title}
+      onEmojiChange={handleMetadataSaved}
+      onTitleChange={handleMetadataSaved}
     />
   );
 });

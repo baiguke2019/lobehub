@@ -1,6 +1,6 @@
-import { Center, Flexbox, Icon } from '@lobehub/ui';
-import { createStaticStyles, cx } from 'antd-style';
-import { Loader2 } from 'lucide-react';
+import { Center, cx, Flexbox, Spin } from '@lobehub/ui';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
 import { memo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -11,43 +11,38 @@ import { dotLoading } from '@/styles/loading';
 
 import { type MarkdownElementProps } from '../../type';
 import ArtifactIcon from './Icon';
+import { useArtifactCodeLength } from './useArtifactCodeLength';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  avatar: css`
-    border-inline-end: 1px solid ${cssVar.colorSplit};
-    background: ${cssVar.colorFillQuaternary};
-  `,
-  container: css`
-    cursor: pointer;
-
-    margin-block-start: 12px;
-    border: 1px solid ${cssVar.colorBorder};
-    border-radius: 8px;
-
-    color: ${cssVar.colorText};
-
-    box-shadow: ${cssVar.boxShadowTertiary};
-
-    &:hover {
-      background: ${cssVar.colorFillQuaternary};
-    }
-  `,
-  container_dark: css`
-    box-shadow: ${cssVar.boxShadowSecondary};
-  `,
-  desc: css`
-    font-size: 12px;
-    color: ${cssVar.colorTextTertiary};
-  `,
-  title: css`
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 1;
-
-    text-overflow: ellipsis;
-  `,
-}));
+const styles = stylex.create({
+  avatar: {
+    borderInlineEndWidth: '1px',
+    borderInlineEndStyle: 'solid',
+    borderInlineEndColor: cssVar.colorSplit,
+    backgroundColor: cssVar.colorFillQuaternary,
+    backgroundImage: 'none',
+  },
+  container: {
+    cursor: 'pointer',
+    marginBlockStart: '12px',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: cssVar.colorBorder,
+    borderRadius: '8px',
+    color: cssVar.colorText,
+    boxShadow: cssVar.boxShadowTertiary,
+    backgroundColor: { 'default': null, ':hover': cssVar.colorFillQuaternary },
+    backgroundImage: { 'default': null, ':hover': 'none' },
+  },
+  container_dark: { boxShadow: cssVar.boxShadowSecondary },
+  desc: { fontSize: '12px', color: cssVar.colorTextTertiary },
+  title: {
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: '1',
+    textOverflow: 'ellipsis',
+  },
+});
 
 interface ArtifactProps extends MarkdownElementProps {
   identifier: string;
@@ -61,12 +56,13 @@ const Render = memo<ArtifactProps>(({ identifier, title, type, language, childre
   const isDarkMode = useIsDark();
 
   const hasChildren = !!children;
-  const str = ((children as string) || '').toString?.();
+
+  const codeLength = useArtifactCodeLength(id, identifier);
 
   const [isGenerating, isArtifactTagClosed, openArtifact, closeArtifact] = useChatStore((s) => {
     return [
       messageStateSelectors.isMessageGenerating(id)(s),
-      chatPortalSelectors.isArtifactTagClosed(id)(s),
+      chatPortalSelectors.isArtifactTagClosed(id, identifier)(s),
       s.openArtifact,
       s.closeArtifact,
     ];
@@ -80,46 +76,44 @@ const Render = memo<ArtifactProps>(({ identifier, title, type, language, childre
     if (!hasChildren || !isGenerating) return;
 
     openArtifactUI();
-  }, [isGenerating, hasChildren, str, identifier, title, type, id, language]);
+  }, [isGenerating, hasChildren, codeLength, identifier, title, type, id, language]);
 
   return (
     <Flexbox
-      className={cx(styles.container, isDarkMode && styles.container_dark)}
+      className={stylex.props(styles.container, isDarkMode && styles.container_dark).className}
       gap={16}
+      width={'100%'}
       onClick={() => {
-        const currentArtifactMessageId = chatPortalSelectors.artifactMessageId(
-          useChatStore.getState(),
-        );
-        if (currentArtifactMessageId === id) {
+        const state = useChatStore.getState();
+        const currentArtifactMessageId = chatPortalSelectors.artifactMessageId(state);
+        const currentArtifactIdentifier = chatPortalSelectors.artifactIdentifier(state);
+        if (currentArtifactMessageId === id && currentArtifactIdentifier === identifier) {
           closeArtifact();
         } else {
           openArtifactUI();
         }
       }}
-      width={'100%'}
     >
-      <Flexbox align={'center'} flex={1} horizontal>
-        <Center className={styles.avatar} height={64} horizontal width={64}>
+      <Flexbox horizontal align={'center'} flex={1}>
+        <Center horizontal className={stylex.props(styles.avatar).className} height={64} width={64}>
           <ArtifactIcon type={type} />
         </Center>
         <Flexbox gap={4} paddingBlock={8} paddingInline={12}>
           {!title && isGenerating ? (
-            <Flexbox className={cx(dotLoading)} horizontal>
+            <Flexbox horizontal className={cx(dotLoading)}>
               {t('artifact.generating')}
             </Flexbox>
           ) : (
-            <Flexbox className={cx(styles.title)}>{title || t('artifact.unknownTitle')}</Flexbox>
+            <Flexbox className={stylex.props(styles.title).className}>
+              {title || t('artifact.unknownTitle')}
+            </Flexbox>
           )}
           {hasChildren && (
-            <Flexbox className={styles.desc} horizontal>
-              {identifier} ·{' '}
-              <Flexbox gap={2} horizontal>
-                {!isArtifactTagClosed && (
-                  <div>
-                    <Icon icon={Loader2} spin />
-                  </div>
-                )}
-                {str?.length}
+            <Flexbox horizontal align={'center'} className={stylex.props(styles.desc).className}>
+              {identifier} ·&nbsp;
+              <Flexbox horizontal align={'center'} gap={4}>
+                {!isArtifactTagClosed && <Spin size="small" />}
+                {codeLength}
               </Flexbox>
             </Flexbox>
           )}

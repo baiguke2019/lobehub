@@ -1,44 +1,49 @@
 import { Blocks } from 'lucide-react';
-import { Suspense, memo, useCallback, useState } from 'react';
+import { memo, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { createSkillStoreModal } from '@/features/SkillStore';
 import { useModelSupportToolUse } from '@/hooks/useModelSupportToolUse';
-import { useAgentStore } from '@/store/agent';
-import { agentByIdSelectors } from '@/store/agent/selectors';
 
 import { useAgentId } from '../../hooks/useAgentId';
-import Action from '../components/Action';
+import { useEffectiveModel } from '../../hooks/useEffectiveModel';
+import { ChatInputAction } from '../components/ChatInputAction';
 import PopoverContent from './PopoverContent';
 import { useControls } from './useControls';
 
 const Tools = memo(() => {
   const { t } = useTranslation('setting');
-  const [updating, setUpdating] = useState(false);
-  const { marketItems } = useControls({
-    setUpdating,
-  });
+  const { marketItems, marketHeader, autoCount, isPolicyMenuOpen } = useControls();
 
   const agentId = useAgentId();
-  const model = useAgentStore((s) => agentByIdSelectors.getAgentModelById(agentId)(s));
-  const provider = useAgentStore((s) => agentByIdSelectors.getAgentModelProviderById(agentId)(s));
+  const { model, provider } = useEffectiveModel(agentId);
 
   const enableFC = useModelSupportToolUse(model, provider);
 
-  const handleOpenStore = useCallback(() => {
-    createSkillStoreModal();
-  }, []);
-
   if (!enableFC)
-    return <Action disabled icon={Blocks} showTooltip={true} title={t('tools.disabled')} />;
+    return (
+      <ChatInputAction
+        disabled
+        icon={Blocks}
+        showTooltip={true}
+        title={t('tools.picker.disabled')}
+      />
+    );
 
   return (
-    <Suspense fallback={<Action disabled icon={Blocks} title={t('tools.title')} />}>
-      <Action
+    <Suspense fallback={<ChatInputAction disabled icon={Blocks} title={t('tools.picker.title')} />}>
+      <ChatInputAction
         icon={Blocks}
-        loading={updating}
+        showTooltip={false}
+        title={t('tools.picker.title')}
         popover={{
-          content: <PopoverContent items={marketItems} onOpenStore={handleOpenStore} />,
+          content: (
+            <PopoverContent
+              autoCount={autoCount}
+              detailPopoverDisabled={isPolicyMenuOpen}
+              header={marketHeader}
+              items={marketItems}
+            />
+          ),
           maxWidth: 320,
           minWidth: 320,
           styles: {
@@ -47,8 +52,6 @@ const Tools = memo(() => {
             },
           },
         }}
-        showTooltip={false}
-        title={t('tools.title')}
       />
     </Suspense>
   );

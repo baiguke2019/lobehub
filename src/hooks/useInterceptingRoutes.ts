@@ -1,23 +1,22 @@
-import { useMemo } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useCallback } from 'react';
 
-import { useIsMobile } from '@/hooks/useIsMobile';
+import { buildAgentProfileTabPath } from '@/features/AgentProfileTabs/tabOptions';
+import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 import { useAgentStore } from '@/store/agent';
-import { ChatSettingsTabs } from '@/store/global/initialState';
+import { isMobileSurface } from '@/utils/mobileSurface';
 
-export const useOpenChatSettings = (tab: ChatSettingsTabs = ChatSettingsTabs.Meta) => {
+export const useOpenChatSettings = () => {
   const activeAgentId = useAgentStore((s) => s.activeAgentId);
+  const navigate = useWorkspaceAwareNavigate();
 
-  const isMobile = useIsMobile();
-  const navigate = useNavigate();
-  const location = useLocation();
+  return useCallback(() => {
+    if (!activeAgentId) return;
 
-  return useMemo(() => {
-    if (isMobile)
-      return () => navigate(`/chat/settings?session=${activeAgentId}&showMobileWorkspace=true`);
-
-    return () => {
-      useAgentStore.setState({ showAgentSetting: true });
-    };
-  }, [activeAgentId, navigate, location.pathname, tab, isMobile]);
+    // The mobile bundle keeps its own settings screen.
+    navigate(
+      isMobileSurface()
+        ? `/agent/${activeAgentId}/settings?showMobileWorkspace=true`
+        : buildAgentProfileTabPath(activeAgentId, 'opening'),
+    );
+  }, [activeAgentId, navigate]);
 };

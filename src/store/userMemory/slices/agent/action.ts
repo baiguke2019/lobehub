@@ -1,70 +1,68 @@
-import { omit } from 'es-toolkit';
-import type { SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
-
-import { useClientDataSWRWithSync } from '@/libs/swr';
+import { createReplicaSlice, recordLens, type ReplicaSyncResult } from '@/libs/replica';
 import { userMemoryService } from '@/services/userMemory';
-import type { RetrieveMemoryResult } from '@/types/userMemory';
-import { setNamespace } from '@/utils/storeDebug';
+import { type StoreSetter } from '@/store/types';
+import { type RetrieveMemoryResult } from '@/types/userMemory';
 
 import { type UserMemoryStore } from '../../store';
+import { clearUserReplicas } from '../../utils/replica';
+import { topicMemoriesResource } from './projection';
 
-const n = setNamespace('userMemory/agent');
+type Setter = StoreSetter<UserMemoryStore>;
+export const createAgentMemorySlice = (set: Setter, get: () => UserMemoryStore, _api?: unknown) =>
+  new AgentMemoryActionImpl(set, get, _api);
 
-export interface AgentMemoryAction {
+export class AgentMemoryActionImpl {
   /**
-   * Clear memories for a specific topic (e.g., when topic is deleted)
+   * Topic-based memory bundles, keyed by topic id — the replica view the chat
+   * send path reads synchronously (see `resolveTopicMemories`).
    */
-  clearTopicMemories: (topicId: string) => void;
+  readonly #topicMemories;
+
+  constructor(set: Setter, get: () => UserMemoryStore, _api?: unknown) {
+    void _api;
+    this.#topicMemories = createReplicaSlice(topicMemoriesResource, {
+      actionPrefix: 'userMemory/topicMemories',
+      fetcher: (topicId) => userMemoryService.retrieveMemoryForTopic(topicId),
+      get,
+      set,
+      stateKey: 'topicMemoriesReplica',
+      view: recordLens<UserMemoryStore, RetrieveMemoryResult>('topicMemoriesMap'),
+    });
+  }
+
+  /** Drop one topic's cached bundle (and its replica bookkeeping entry). */
+  clearTopicMemories = (topicId: string): void => {
+    this.#topicMemories.remove(topicId);
+  };
 
   /**
-   * Fetch and cache memories for a specific topic
-   * Uses SWR for caching and revalidation
+   * Drop every topic bundle — memory and every persisted row of the identity,
+   * including bundles an earlier session wrote in any workspace (the resource
+   * is scoped per user, see `topicMemoriesResource`) — then refetch the mounted
+   * topics. Called by `purgeAllMemories`, so a reload or a workspace switch can
+   * never inject deleted memories into the next chat request.
+   *
+   * Memory is wiped synchronously. A storage failure (a blocked IndexedDB
+   * upgrade, a closed connection) leaves a row behind that the next session has
+   * no record of, so the purge is retried once and the outcome reported: the
+   * caller surfaces `false` instead of claiming a purge a reload would undo.
    */
-  useFetchMemoriesForTopic: (topicId?: string | null) => SWRResponse<RetrieveMemoryResult>;
+  internal_clearTopicMemories = async (user?: string): Promise<boolean> => {
+    const active = user === undefined || user === topicMemoriesResource.scope.get();
+    const cleared = await clearUserReplicas(user, this.#topicMemories);
+    // The topic bundles sync under the replica's own keys, which the purge's
+    // legacy-key revalidation does not reach.
+    if (active) void this.#topicMemories.revalidate();
+    return cleared;
+  };
+
+  /**
+   * Fetch orchestration only; read the bundle through `agentMemorySelectors`.
+   * One replica entry per topic, so switching topics paints the persisted
+   * bundle and the network only confirms it.
+   */
+  useFetchMemoriesForTopic = (topicId?: string | null): ReplicaSyncResult =>
+    this.#topicMemories.useSync(topicId ?? null, { revalidateOnFocus: false });
 }
 
-export const createAgentMemorySlice: StateCreator<
-  UserMemoryStore,
-  [['zustand/devtools', never]],
-  [],
-  AgentMemoryAction
-> = (set, get) => ({
-  clearTopicMemories: (topicId) => {
-    set(
-      { topicMemoriesMap: omit(get().topicMemoriesMap, [topicId]) },
-      false,
-      n('clearTopicMemories', { topicId }),
-    );
-  },
-
-  useFetchMemoriesForTopic: (topicId) =>
-    useClientDataSWRWithSync<RetrieveMemoryResult>(
-      topicId ? ['useFetchMemoriesForTopic', topicId] : null,
-      async () => {
-        // Retrieve memories using topic's context
-        // The backend will use topic info to build the query
-        return await userMemoryService.retrieveMemoryForTopic(topicId!);
-      },
-      {
-        onData: (data) => {
-          if (!topicId || !data) return;
-
-          set(
-            (state) => ({
-              topicMemoriesMap: { ...state.topicMemoriesMap, [topicId]: data },
-            }),
-            false,
-            n('useFetchMemoriesForTopic/success', {
-              activitiesCount: data.activities?.length ?? 0,
-              contextsCount: data.contexts?.length ?? 0,
-              experiencesCount: data.experiences?.length ?? 0,
-              preferencesCount: data.preferences?.length ?? 0,
-              topicId,
-            }),
-          );
-        },
-        revalidateOnFocus: false,
-      },
-    ),
-});
+export type AgentMemoryAction = Pick<AgentMemoryActionImpl, keyof AgentMemoryActionImpl>;

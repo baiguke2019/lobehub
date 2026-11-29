@@ -1,23 +1,36 @@
-import type { RetrieveMemoryParams, RetrieveMemoryResult } from '@lobechat/types';
+import { type RetrieveMemoryParams, type RetrieveMemoryResult } from '@lobechat/types';
 
-import { type ActivitySliceState, activityInitialState } from './slices/activity';
-import { type AgentMemorySliceState, agentMemoryInitialState } from './slices/agent';
-import { type ContextSliceState, contextInitialState } from './slices/context';
-import { type ExperienceSliceState, experienceInitialState } from './slices/experience';
-import { type IdentitySliceState, identityInitialState } from './slices/identity';
-import { type PreferenceSliceState, preferenceInitialState } from './slices/preference';
+import { createReplicaState, type ReplicaState } from '@/libs/replica';
 
-export interface PersonaData {
-  content: string;
-  summary: string;
-}
+import { type ActivitySliceState } from './slices/activity/initialState';
+import { activityInitialState } from './slices/activity/initialState';
+import { type AgentMemorySliceState } from './slices/agent';
+import { agentMemoryInitialState } from './slices/agent';
+import { type MemoryDetailDisplay } from './slices/base/projection';
+import { type ContextSliceState } from './slices/context/initialState';
+import { contextInitialState } from './slices/context/initialState';
+import {
+  contextStoryInitialState,
+  type ContextStorySliceState,
+} from './slices/contextStory/initialState';
+import { type ExperienceSliceState } from './slices/experience/initialState';
+import { experienceInitialState } from './slices/experience/initialState';
+import { homeInitialState, type HomeSliceState } from './slices/home/initialState';
+import { type IdentitySliceState } from './slices/identity';
+import { identityInitialState } from './slices/identity';
+import { type PreferenceSliceState } from './slices/preference/initialState';
+import { preferenceInitialState } from './slices/preference/initialState';
+
+export type { PersonaData } from './slices/home/projection';
 
 export interface UserMemoryStoreState
   extends
     ActivitySliceState,
     AgentMemorySliceState,
     ContextSliceState,
+    ContextStorySliceState,
     ExperienceSliceState,
+    HomeSliceState,
     IdentitySliceState,
     PreferenceSliceState {
   activeParams?: RetrieveMemoryParams;
@@ -25,20 +38,26 @@ export interface UserMemoryStoreState
   editingMemoryContent?: string;
   editingMemoryId?: string;
   editingMemoryLayer?: 'activity' | 'context' | 'experience' | 'identity' | 'preference';
+  /**
+   * Canonical replica view of one memory detail, keyed `${layer}:${id}`. The
+   * engine owns every write; readers go through `useFetchMemoryDetail`.
+   */
+  memoryDetailMap: Record<string, MemoryDetailDisplay>;
+  /** Local-first bookkeeping for `memoryDetailMap`. */
+  memoryDetailReplica: ReplicaState<MemoryDetailDisplay>;
   memoryFetchedAtMap: Record<string, number>;
   memoryMap: Record<string, RetrieveMemoryResult>;
-  persona?: PersonaData;
-  personaInit: boolean;
-  roles: { count: number; tag: string }[];
-  tags: { count: number; tag: string }[];
-  tagsInit: boolean;
+  /** Local-first bookkeeping for the retrieve result map (`memoryMap`). */
+  memoryRetrieveReplica: ReplicaState<RetrieveMemoryResult>;
 }
 
 export const initialState: UserMemoryStoreState = {
   ...activityInitialState,
   ...agentMemoryInitialState,
   ...contextInitialState,
+  ...contextStoryInitialState,
   ...experienceInitialState,
+  ...homeInitialState,
   ...identityInitialState,
   ...preferenceInitialState,
   activeParams: undefined,
@@ -46,11 +65,9 @@ export const initialState: UserMemoryStoreState = {
   editingMemoryContent: undefined,
   editingMemoryId: undefined,
   editingMemoryLayer: undefined,
+  memoryDetailMap: {},
+  memoryDetailReplica: createReplicaState<MemoryDetailDisplay>(),
   memoryFetchedAtMap: {},
   memoryMap: {},
-  persona: undefined,
-  personaInit: false,
-  roles: [],
-  tags: [],
-  tagsInit: false,
+  memoryRetrieveReplica: createReplicaState<RetrieveMemoryResult>(),
 };

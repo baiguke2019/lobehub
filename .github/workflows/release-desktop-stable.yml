@@ -29,6 +29,37 @@ on:
         description: 'Version to build (e.g., 2.0.0)'
         required: true
         type: string
+      cloud_ref:
+        description: 'Cloud SHA for import, or verify the SHA already bound in the hotfix/recovery Release'
+        required: false
+        type: string
+        default: ''
+      release_mode:
+        description: 'Rebuild pinned sources, resume a PR-bound hotfix/recovery, or import historical sources only'
+        required: true
+        type: choice
+        options: [rebuild, hotfix, recovery, import]
+        default: rebuild
+      source_ref:
+        description: 'Product source ref; defaults to the target version tag and must resolve to its SHA'
+        type: string
+        default: ''
+      base_version:
+        description: 'Optional verification of the delivered baseline already bound in the hotfix Release'
+        type: string
+        default: ''
+      cloud_override_reason:
+        description: 'Optional verification of the Cloud repair reason already bound in the hotfix/recovery Release'
+        type: string
+        default: ''
+      evidence_run_id:
+        description: 'Original build run ID for historical import'
+        type: string
+        default: ''
+      evidence_run_attempt:
+        description: 'Original build attempt for historical import'
+        type: string
+        default: ''
       build_mac:
         description: 'Build macOS (ARM64)'
         required: false
@@ -76,57 +107,127 @@ jobs:
   check-stable:
     name: Check Release Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     outputs:
+      cloud_ref: ${{ steps.cloud-ref.outputs.cloud_sha }}
+      oss_sha: ${{ steps.cloud-ref.outputs.oss_sha }}
+      sources_hash: ${{ steps.cloud-ref.outputs.sources_hash }}
+      build_required: ${{ steps.cloud-ref.outputs.build_required }}
       is_stable: ${{ steps.check.outputs.is_stable }}
       version: ${{ steps.check.outputs.version }}
       is_manual: ${{ steps.check.outputs.is_manual }}
       release_notes: ${{ steps.check.outputs.release_notes }}
     steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - name: Check release info
         id: check
+        env:
+          RELEASE_BODY: ${{ github.event.release.body || '' }}
         run: |
           # 判断触发方式
           if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
             # 手动触发: 使用输入的版本号
             version="${{ inputs.version }}"
             version="${version#v}"
-            echo "is_manual=true" >> $GITHUB_OUTPUT
-            echo "version=${version}" >> $GITHUB_OUTPUT
-            echo "release_notes=" >> $GITHUB_OUTPUT
+            {
+              echo "is_manual=true"
+              echo "version=${version}"
+              echo "release_notes="
+            } >> "$GITHUB_OUTPUT"
             echo "🔧 Manual trigger: version=${version}"
           else
             # Release 触发: 从 tag 提取版本号
             version="${{ github.event.release.tag_name }}"
             version="${version#v}"
-            echo "is_manual=false" >> $GITHUB_OUTPUT
-            echo "version=${version}" >> $GITHUB_OUTPUT
-            release_body="${{ github.event.release.body }}"
+            {
+              echo "is_manual=false"
+              echo "version=${version}"
+            } >> "$GITHUB_OUTPUT"
+            release_body="${RELEASE_BODY:-}"
             {
               echo "release_notes<<EOF"
               printf '%s\n' "$release_body"
               echo "EOF"
-            } >> $GITHUB_OUTPUT
+            } >> "$GITHUB_OUTPUT"
           fi
 
           # 检查是否为 stable 版本 (不含任何 '-' 后缀)
           if [[ "$version" == *"-"* ]]; then
-            echo "is_stable=false" >> $GITHUB_OUTPUT
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
             echo "⏭️ Skipping: $version is not a stable release"
           else
-            echo "is_stable=true" >> $GITHUB_OUTPUT
+            echo "is_stable=true" >> "$GITHUB_OUTPUT"
             echo "✅ Stable release detected: $version"
           fi
+
+      # Restrict the Cloud token to the configured overlay repository.
+      - name: Resolve overlay repository
+        id: overlay-repo
+        if: steps.check.outputs.is_stable == 'true'
+        env:
+          OVERLAY_REPOSITORY: ${{ vars.OVERLAY_REPOSITORY }}
+        run: |
+          echo "owner=${OVERLAY_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${OVERLAY_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create overlay token
+        id: overlay-token
+        if: steps.check.outputs.is_stable == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+          owner: ${{ steps.overlay-repo.outputs.owner }}
+          repositories: ${{ steps.overlay-repo.outputs.name }}
+
+      - name: Resolve Cloud revision
+        id: cloud-ref
+        if: steps.check.outputs.is_stable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.check.outputs.version }}
+          RELEASE_MODE: ${{ github.event_name == 'release' && 'auto' || inputs.release_mode }}
+          SOURCE_REF: ${{ inputs.source_ref || '' }}
+          CLOUD_REF: ${{ inputs.cloud_ref || '' }}
+          BASE_VERSION: ${{ inputs.base_version || '' }}
+          CLOUD_OVERRIDE_REASON: ${{ inputs.cloud_override_reason || '' }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id || '' }}
+          EVIDENCE_RUN_ATTEMPT: ${{ inputs.evidence_run_attempt || '' }}
+          WRITE_SOURCES: ${{ github.event_name == 'release' || inputs.release_mode == 'import' || !inputs.skip_github_release || !inputs.skip_s3_upload }}
+          CLOUD_REPOSITORY: ${{ vars.OVERLAY_REPOSITORY }}
+          CLOUD_TOKEN: ${{ steps.overlay-token.outputs.token }}
+        run: |
+          node .github/scripts/desktopReleaseCli.mjs resolve
+
+      - name: Preserve source selection diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-sources-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-release-sources.json
+          if-no-files-found: ignore
 
   # ============================================
   # 配置构建矩阵 (检查自托管 Runner)
   # ============================================
   configure-build:
     needs: [check-stable]
-    if: needs.check-stable.outputs.is_stable == 'true'
+    if: needs.check-stable.outputs.build_required == 'true'
     name: Configure Build Matrix
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      complete_matrix: ${{ steps.set-matrix.outputs.complete_matrix }}
     steps:
       - name: Generate Matrix
         id: set-matrix
@@ -145,7 +246,7 @@ jobs:
           fi
 
           # macOS (ARM64)
-          # 使用 GitHub Hosted Runner
+          # 使用 GitHub Hosted Runner (macos-15 修复 hdiutil 问题)
           if [[ "${{ github.event_name }}" != "workflow_dispatch" ]] || [[ "${{ inputs.build_mac }}" == "true" ]]; then
             echo "Using GitHub-Hosted Runner for macOS ARM64"
             arm_entry='{"os": "macos-15", "name": "macos-arm64"}'
@@ -159,39 +260,171 @@ jobs:
           fi
 
           # 输出
-          echo "matrix={\"include\":$static_matrix}" >> $GITHUB_OUTPUT
+          count=$(jq 'length' <<< "$static_matrix")
+          [ "$count" -gt 0 ] || { echo '::error::Select at least one build platform'; exit 1; }
+          {
+            echo "matrix={\"include\":$static_matrix}"
+            echo "complete_matrix=$([ "$count" -eq 4 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+  overlay-type-check:
+    name: Overlay type check
+    needs: [check-stable]
+    if: needs.check-stable.outputs.build_required == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Preserve release tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/desktop-release-tooling"
+          cp -R .github "$RUNNER_TEMP/desktop-release-tooling/"
+          tooling_sha="$(git rev-parse HEAD)"
+          echo "DESKTOP_TOOLING_SHA=$tooling_sha" >> "$GITHUB_ENV"
+
+      - name: Checkout product sources
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check-stable.outputs.oss_sha }}
+
+      - name: Verify product sources and restore tooling
+        shell: bash
+        env:
+          RELEASE_OSS_SHA: ${{ needs.check-stable.outputs.oss_sha }}
+          CLOUD_REF: ${{ needs.check-stable.outputs.cloud_ref }}
+          SOURCES_HASH: ${{ needs.check-stable.outputs.sources_hash }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$RELEASE_OSS_SHA" ] || { echo '::error::Product source SHA mismatch'; exit 1; }
+          mkdir -p .github
+          cp -R "$RUNNER_TEMP/desktop-release-tooling/.github/." .github/
+          node .github/scripts/desktopReleaseCli.mjs verify-checkout
+
+      - name: Create overlay token
+        id: overlay-token
+        uses: ./.github/actions/overlay-token
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+          repository: ${{ vars.OVERLAY_REPOSITORY }}
+
+      - name: Type check overlaid sources
+        if: steps.overlay-token.outputs.token != ''
+        uses: ./.github/actions/overlay-type-check
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          overlay-ref: ${{ needs.check-stable.outputs.cloud_ref }}
+          overlay-repository: ${{ vars.OVERLAY_REPOSITORY }}
+          overlay-token: ${{ steps.overlay-token.outputs.token }}
 
   # ============================================
   # 多平台构建
   # ============================================
   build:
-    needs: [check-stable, configure-build]
-    if: needs.check-stable.outputs.is_stable == 'true'
+    needs: [check-stable, configure-build, overlay-type-check]
+    if: needs.check-stable.outputs.build_required == 'true'
     name: Build Desktop App
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.configure-build.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout release tooling
+        uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          ref: ${{ github.workflow_sha }}
+
+      - name: Preserve release tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/desktop-release-tooling"
+          cp -R .github "$RUNNER_TEMP/desktop-release-tooling/"
+          tooling_sha="$(git rev-parse HEAD)"
+          echo "DESKTOP_TOOLING_SHA=$tooling_sha" >> "$GITHUB_ENV"
+
+      - name: Checkout product sources
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check-stable.outputs.oss_sha }}
+
+      - name: Verify product sources and restore tooling
+        shell: bash
+        env:
+          RELEASE_OSS_SHA: ${{ needs.check-stable.outputs.oss_sha }}
+          CLOUD_REF: ${{ needs.check-stable.outputs.cloud_ref }}
+          SOURCES_HASH: ${{ needs.check-stable.outputs.sources_hash }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$RELEASE_OSS_SHA" ] || { echo '::error::Product source SHA mismatch'; exit 1; }
+          mkdir -p .github
+          cp -R "$RUNNER_TEMP/desktop-release-tooling/.github/." .github/
+          node .github/scripts/desktopReleaseCli.mjs verify-checkout
+
+      - name: Create overlay token
+        id: overlay-token
+        uses: ./.github/actions/overlay-token
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+          repository: ${{ vars.OVERLAY_REPOSITORY }}
 
       - name: Setup build environment
+        id: setup
         uses: ./.github/actions/desktop-build-setup
         with:
+          cloud-ref: ${{ needs.check-stable.outputs.cloud_ref }}
+          cloud-repository: ${{ vars.OVERLAY_REPOSITORY }}
+          cloud-token: ${{ steps.overlay-token.outputs.token }}
           node-version: ${{ env.NODE_VERSION }}
+          require-pinned-cloud: 'true'
+
+      - name: Resolve core seq
+        id: core_seq
+        uses: ./.github/actions/desktop-core-seq
+        with:
+          app-version: ${{ needs.check-stable.outputs.version }}
+          channel: stable
+          update-server-url: ${{ secrets.UPDATE_SERVER_URL }}
 
       - name: Set package version
+        id: app_version
         run: npm run workflow:set-desktop-version ${{ needs.check-stable.outputs.version }} stable
+
+      # macOS 构建前清理 (修复 hdiutil 问题 https://github.com/electron-userland/electron-builder/issues/8415)
+      - name: Clean previous build artifacts (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo rm -rf apps/desktop/release || true
+          sudo rm -rf apps/desktop/dist || true
+          sudo rm -rf /tmp/electron-builder* || true
+
+      - name: Prepare macOS provisioning profile
+        if: runner.os == 'macOS'
+        env:
+          MAC_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAC_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          if [ -n "$MAC_PROVISIONING_PROFILE_BASE64" ]; then
+            printf '%s' "$MAC_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/lobehub.provisionprofile"
+            echo "MAC_PROVISIONING_PROFILE=$RUNNER_TEMP/lobehub.provisionprofile" >> "$GITHUB_ENV"
+          fi
 
       # macOS 构建
       - name: Build artifact on macOS
+        id: build_macos
         if: runner.os == 'macOS'
-        run: npm run desktop:build
+        run: npm run desktop:package:app
         env:
           UPDATE_CHANNEL: stable
           UPDATE_SERVER_URL: ${{ secrets.UPDATE_SERVER_URL }}
+          RENDERER_OTA_PUBLIC_KEY: ${{ secrets.RENDERER_OTA_PUBLIC_KEY }}
+          SPARKLE_ED_PUBLIC_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+          CORE_SEQ: ${{ steps.core_seq.outputs.seq }}
           RELEASE_NOTES: ${{ needs.check-stable.outputs.release_notes }}
           APP_URL: http://localhost:3015
           DATABASE_URL: 'postgresql://postgres@localhost:5432/postgres'
@@ -204,14 +437,19 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NEXT_PUBLIC_DESKTOP_PROJECT_ID: ${{ secrets.UMAMI_STABLE_DESKTOP_PROJECT_ID }}
           NEXT_PUBLIC_DESKTOP_UMAMI_BASE_URL: ${{ secrets.UMAMI_STABLE_DESKTOP_BASE_URL }}
+          # Debug hdiutil issues (https://github.com/electron-userland/electron-builder/issues/8415)
+          DEBUG_DMG: true
 
       # Windows 构建
       - name: Build artifact on Windows
+        id: build_windows
         if: runner.os == 'Windows'
-        run: npm run desktop:build
+        run: npm run desktop:package:app
         env:
           UPDATE_CHANNEL: stable
           UPDATE_SERVER_URL: ${{ secrets.UPDATE_SERVER_URL }}
+          RENDERER_OTA_PUBLIC_KEY: ${{ secrets.RENDERER_OTA_PUBLIC_KEY }}
+          CORE_SEQ: ${{ steps.core_seq.outputs.seq }}
           RELEASE_NOTES: ${{ needs.check-stable.outputs.release_notes }}
           APP_URL: http://localhost:3015
           DATABASE_URL: 'postgresql://postgres@localhost:5432/postgres'
@@ -223,13 +461,14 @@ jobs:
 
       # Linux 构建
       - name: Build artifact on Linux
+        id: build_linux
         if: runner.os == 'Linux'
-        run: |
-          npm run desktop:build
-          tar -czf apps/desktop/release/lobehub-renderer.tar.gz -C out .
+        run: npm run desktop:package:app
         env:
           UPDATE_CHANNEL: stable
           UPDATE_SERVER_URL: ${{ secrets.UPDATE_SERVER_URL }}
+          RENDERER_OTA_PUBLIC_KEY: ${{ secrets.RENDERER_OTA_PUBLIC_KEY }}
+          CORE_SEQ: ${{ steps.core_seq.outputs.seq }}
           RELEASE_NOTES: ${{ needs.check-stable.outputs.release_notes }}
           APP_URL: http://localhost:3015
           DATABASE_URL: 'postgresql://postgres@localhost:5432/postgres'
@@ -238,33 +477,41 @@ jobs:
           NEXT_PUBLIC_DESKTOP_UMAMI_BASE_URL: ${{ secrets.UMAMI_STABLE_DESKTOP_BASE_URL }}
 
       - name: Upload artifacts
+        id: upload
         uses: ./.github/actions/desktop-upload-artifacts
         with:
           artifact-name: release-${{ matrix.name }}
+          update-server-url: ${{ secrets.UPDATE_SERVER_URL }}
+          core-signing-key: ${{ secrets.RENDERER_OTA_PRIVATE_KEY }}
+
+      - name: Preserve desktop build diagnostics
+        if: always()
+        uses: ./.github/actions/desktop-ota-diagnostics
+        with:
+          kind: build
+          channel: stable
+          steps-json: ${{ toJSON(steps) }}
+          job-status: ${{ job.status }}
 
   # ============================================
   # 合并 macOS 多架构文件
   # ============================================
   merge-mac-files:
-    needs: [build, check-stable]
+    needs: [build, check-stable, configure-build]
     name: Merge macOS Release Files
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - name: Setup environment
+        uses: ./.github/actions/setup-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Install bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
 
       - name: Download artifacts
         uses: actions/download-artifact@v7
@@ -284,7 +531,7 @@ jobs:
           fi
           bun add --no-save yaml@2.8.1
 
-      - name: Merge latest-mac.yml files
+      - name: Merge mac YAML files
         run: bun run scripts/electronWorkflow/mergeMacReleaseFiles.js
 
       - name: Upload artifacts with merged macOS files
@@ -306,6 +553,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+
       - name: Download merged artifacts
         uses: actions/download-artifact@v7
         with:
@@ -316,12 +569,13 @@ jobs:
         run: ls -R release
 
       - name: Upload to Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
+          token: ${{ steps.app-token.outputs.token }}
           # 手动触发时使用输入的版本号创建 tag
           tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', needs.check-stable.outputs.version) || github.event.release.tag_name }}
-          # 手动触发时创建为 draft
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          # Source resolution already requires an existing release; do not unpublish it on a rebuild.
+          draft: false
           files: |
             release/stable*
             release/latest*
@@ -333,140 +587,94 @@ jobs:
             release/*.snap*
             release/*.rpm*
             release/*.tar.gz*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ============================================
   # 发布到 S3 更新服务器
-  # ============================================
-  # S3 目录结构:
-  #   s3://bucket/
-  #     stable/
-  #       stable-mac.yml      ← electron-updater 检查更新 (stable channel)
-  #       stable.yml          ← Windows (stable channel)
-  #       stable-linux.yml    ← Linux (stable channel)
-  #       latest-mac.yml      ← fallback for GitHub provider
-  #       {version}/          ← 版本目录
-  #         *.dmg, *.zip, *.exe, ...
   # ============================================
   publish-s3:
     needs: [merge-mac-files, check-stable]
     name: Publish to S3
     runs-on: ubuntu-latest
+    outputs:
+      core_published: ${{ steps.publish.outputs.core-published }}
+      installers_published: ${{ steps.publish.outputs.installers-published }}
     # 手动触发时可选择跳过
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_s3_upload) }}
     steps:
-      - name: Download merged artifacts
-        uses: actions/download-artifact@v7
+      - uses: actions/create-github-app-token@v2
+        id: app-token
         with:
-          name: merged-release
-          path: release
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
 
-      - name: List artifacts to upload
-        run: |
-          echo "📦 Artifacts to upload to S3:"
-          ls -lah release/
-          echo ""
-          echo "📋 Version: ${{ needs.check-stable.outputs.version }}"
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ github.workflow_sha }}
+      - uses: ./.github/actions/desktop-publish-s3
+        id: publish
+        with:
+          channel: stable
+          cloud-ref: ${{ needs.check-stable.outputs.cloud_ref }}
+          version: ${{ needs.check-stable.outputs.version }}
+          aws-access-key-id: ${{ secrets.UPDATE_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.UPDATE_AWS_SECRET_ACCESS_KEY }}
+          s3-bucket: ${{ secrets.UPDATE_S3_BUCKET }}
+          s3-region: ${{ secrets.UPDATE_S3_REGION }}
+          s3-endpoint: ${{ secrets.UPDATE_S3_ENDPOINT }}
 
-      - name: Upload to S3
+  publish-sparkle:
+    needs: [publish-s3, check-stable]
+    name: Publish Sparkle Appcast
+    runs-on: macos-15
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: ./.github/actions/desktop-publish-sparkle
+        id: publish
+        with:
+          channel: stable
+          version: ${{ needs.check-stable.outputs.version }}
+          server-url: ${{ secrets.UPDATE_SERVER_URL }}
+          ed-private-key: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          release-notes: ${{ needs.check-stable.outputs.release_notes }}
+          aws-access-key-id: ${{ secrets.UPDATE_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.UPDATE_AWS_SECRET_ACCESS_KEY }}
+          s3-bucket: ${{ secrets.UPDATE_S3_BUCKET }}
+          s3-region: ${{ secrets.UPDATE_S3_REGION }}
+          s3-endpoint: ${{ secrets.UPDATE_S3_ENDPOINT }}
+
+  record-delivery:
+    name: Record successful desktop delivery
+    needs: [check-stable, configure-build, build, publish-github, publish-s3, publish-sparkle]
+    if: always() && needs.check-stable.outputs.build_required == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Record publication proof
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.UPDATE_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.UPDATE_AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.UPDATE_S3_REGION || 'us-east-1' }}
-          S3_BUCKET: ${{ secrets.UPDATE_S3_BUCKET }}
-          S3_ENDPOINT: ${{ secrets.UPDATE_S3_ENDPOINT }}
-          VERSION: ${{ needs.check-stable.outputs.version }}
-        run: |
-          if [ -z "$S3_BUCKET" ]; then
-            echo "⚠️ UPDATE_S3_BUCKET is not configured, skipping S3 upload"
-            echo ""
-            echo "To enable S3 upload, configure the following secrets:"
-            echo "  - UPDATE_AWS_ACCESS_KEY_ID"
-            echo "  - UPDATE_AWS_SECRET_ACCESS_KEY"
-            echo "  - UPDATE_S3_BUCKET"
-            echo "  - UPDATE_S3_REGION (optional, defaults to us-east-1)"
-            echo "  - UPDATE_S3_ENDPOINT (optional, for S3-compatible services)"
-            exit 0
-          fi
-
-          # 构建端点参数
-          ENDPOINT_ARG=""
-          if [ -n "$S3_ENDPOINT" ]; then
-            ENDPOINT_ARG="--endpoint-url $S3_ENDPOINT"
-            echo "📡 Using custom S3 endpoint: $S3_ENDPOINT"
-          fi
-
-          echo "🚀 Uploading to S3 bucket: $S3_BUCKET"
-          echo "📁 Target path: s3://$S3_BUCKET/stable/"
-          echo ""
-
-          # 1. 上传安装包到版本目录
-          echo "📦 Uploading release files to s3://$S3_BUCKET/stable/$VERSION/"
-          for file in release/*.dmg release/*.zip release/*.exe release/*.AppImage release/*.deb release/*.rpm release/*.snap release/*.tar.gz; do
-            if [ -f "$file" ]; then
-              filename=$(basename "$file")
-              echo "   ↗️ $filename"
-              aws s3 cp "$file" "s3://$S3_BUCKET/stable/$VERSION/$filename" $ENDPOINT_ARG
-            fi
-          done
-
-          # 2. 创建 stable*.yml (从 latest*.yml 复制，并修改 URL 加上版本目录前缀)
-          # electron-updater 在 channel=stable 时会找 stable-mac.yml
-          # S3 目录结构: stable/{version}/xxx.dmg，所以 URL 需要加上 {version}/ 前缀
-          echo ""
-          echo "📋 Creating stable*.yml files from latest*.yml..."
-          for yml in release/latest*.yml; do
-            if [ -f "$yml" ]; then
-              stable_name=$(basename "$yml" | sed 's/latest/stable/')
-              # 复制并修改 URL: 给所有 url 字段加上版本目录前缀
-              # url: xxx.dmg -> url: {VERSION}/xxx.dmg
-              sed "s|url: |url: $VERSION/|g" "$yml" > "release/$stable_name"
-              echo "   📄 Created $stable_name from $(basename $yml) with URL prefix: $VERSION/"
-            fi
-          done
-
-          # 3. 创建 renderer manifest (用于验证 renderer tar 完整性)
-          echo ""
-          echo "📋 Creating renderer manifest..."
-          RENDERER_TAR="release/lobehub-renderer.tar.gz"
-          if [ -f "$RENDERER_TAR" ]; then
-            RENDERER_SHA512=$(shasum -a 512 "$RENDERER_TAR" | awk '{print $1}' | xxd -r -p | base64)
-            RENDERER_SIZE=$(stat -f%z "$RENDERER_TAR" 2>/dev/null || stat -c%s "$RENDERER_TAR")
-            RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
-            echo "version: $VERSION" > "release/stable-renderer.yml"
-            echo "files:" >> "release/stable-renderer.yml"
-            echo "  - url: $VERSION/lobehub-renderer.tar.gz" >> "release/stable-renderer.yml"
-            echo "    sha512: $RENDERER_SHA512" >> "release/stable-renderer.yml"
-            echo "    size: $RENDERER_SIZE" >> "release/stable-renderer.yml"
-            echo "path: $VERSION/lobehub-renderer.tar.gz" >> "release/stable-renderer.yml"
-            echo "sha512: $RENDERER_SHA512" >> "release/stable-renderer.yml"
-            echo "releaseDate: '$RELEASE_DATE'" >> "release/stable-renderer.yml"
-            echo "   📄 Created stable-renderer.yml with SHA512 checksum"
-          else
-            echo "   ⚠️ Renderer tar not found, skipping manifest creation"
-          fi
-
-          # 4. 上传 manifest 到根目录和版本目录
-          # 根目录: electron-updater 需要，会被每次发版覆盖
-          # 版本目录: 作为存档保留
-          echo ""
-          echo "📋 Uploading manifest files..."
-          for yml in release/stable*.yml release/latest*.yml; do
-            if [ -f "$yml" ]; then
-              filename=$(basename "$yml")
-              echo "   ↗️ $filename -> s3://$S3_BUCKET/stable/$filename"
-              aws s3 cp "$yml" "s3://$S3_BUCKET/stable/$filename" $ENDPOINT_ARG
-              echo "   ↗️ $filename -> s3://$S3_BUCKET/stable/$VERSION/$filename (archive)"
-              aws s3 cp "$yml" "s3://$S3_BUCKET/stable/$VERSION/$filename" $ENDPOINT_ARG
-            fi
-          done
-
-          echo ""
-          echo "✅ S3 upload completed!"
-          echo ""
-          echo "📋 Files in s3://$S3_BUCKET/stable/:"
-          aws s3 ls "s3://$S3_BUCKET/stable/" $ENDPOINT_ARG || true
-          echo ""
-          echo "📋 Files in s3://$S3_BUCKET/stable/$VERSION/:"
-          aws s3 ls "s3://$S3_BUCKET/stable/$VERSION/" $ENDPOINT_ARG || true
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.check-stable.outputs.version }}
+          SOURCES_HASH: ${{ needs.check-stable.outputs.sources_hash }}
+          CORE_PUBLISHED: ${{ needs.publish-s3.outputs.core_published }}
+          INSTALLERS_PUBLISHED: ${{ needs.publish-s3.outputs.installers_published }}
+          SPARKLE_PUBLISHED: ${{ needs.publish-sparkle.outputs.published }}
+          RELEASE_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.skip_github_release || inputs.skip_s3_upload) }}
+          BUILT_PLATFORMS: ${{ needs.configure-build.outputs.complete_matrix == 'true' && '["darwin-arm64","darwin-x64","linux-x64","win32-x64"]' || '[]' }}
+          PUBLICATION_OUTCOMES: '{"build":"${{ needs.build.result }}","github":"${{ needs.publish-github.result }}","s3":"${{ needs.publish-s3.result }}","sparkle":"${{ needs.publish-sparkle.result }}"}'
+        run: node .github/scripts/desktopReleaseCli.mjs publish

@@ -1,14 +1,22 @@
 'use client';
 
-import { Input, type InputProps, Popover } from '@lobehub/ui';
-import type { InputRef, PopoverProps } from 'antd';
-import { KeyboardEvent, memo, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Input,
+  type InputProps,
+  Popover,
+  type PopoverPlacement,
+  stopPropagation,
+} from '@lobehub/ui';
+import { type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+
+import { useOverlayPopoverPortalProps } from '@/features/NavPanel/OverlayContainer';
 
 function FocusableInput(props: InputProps) {
-  const ref = useRef<InputRef>(null);
+  const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     queueMicrotask(() => {
-      ref.current?.input?.focus();
+      ref.current?.focus();
     });
   }, []);
   return <Input {...props} ref={ref} />;
@@ -34,7 +42,7 @@ export interface InlineRenameProps {
   /**
    * Popover placement
    */
-  placement?: PopoverProps['placement'];
+  placement?: PopoverPlacement;
   /**
    * Current title
    */
@@ -49,6 +57,7 @@ const InlineRename = memo<InlineRenameProps>(
   ({ open, title, onOpenChange, onSave, onCancel, placement = 'bottomLeft', width = 320 }) => {
     const [newTitle, setNewTitle] = useState(title);
     const savedRef = useRef(false);
+    const popoverPortalProps = useOverlayPopoverPortalProps();
 
     // Reset state when opening
     useEffect(() => {
@@ -85,12 +94,16 @@ const InlineRename = memo<InlineRenameProps>(
 
     return (
       <Popover
+        open={open}
+        placement={placement}
+        portalProps={popoverPortalProps}
+        trigger="click"
         content={
           <FocusableInput
             defaultValue={title}
             onBlur={handleSave}
             onChange={(e) => setNewTitle(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
+            onClick={stopPropagation}
             onKeyDown={handleKeyDown}
             onPressEnter={() => {
               handleSave();
@@ -98,19 +111,16 @@ const InlineRename = memo<InlineRenameProps>(
             }}
           />
         }
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) handleSave();
-          onOpenChange(nextOpen);
-        }}
-        open={open}
-        placement={placement}
         styles={{
           content: {
             padding: 4,
             width,
           },
         }}
-        trigger="click"
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) handleSave();
+          onOpenChange(nextOpen);
+        }}
       >
         <div />
       </Popover>

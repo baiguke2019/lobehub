@@ -1,24 +1,36 @@
-import { PluginQueryParams, SystemDependency } from '@lobehub/market-sdk';
+import type { PluginQueryParams, SystemDependency } from '@lobehub/market-sdk';
 import { z } from 'zod';
 
-import { MCPErrorType } from '@/libs/mcp';
+import type { McpConnectionType } from '../discover/mcp';
+import type { CustomPluginMetadata, McpConnectVia } from '../tool/plugin';
 
-import { McpConnectionType } from '../discover/mcp';
-import { CustomPluginMetadata } from '../tool/plugin';
+/**
+ * MCP client error categories. Owned here so shared packages don't reach into
+ * the app-layer MCP lib; `src/libs/mcp` re-exports this for its own consumers.
+ */
+export type MCPErrorType =
+  | 'CONNECTION_FAILED'
+  | 'PROCESS_SPAWN_ERROR'
+  | 'INITIALIZATION_TIMEOUT'
+  | 'VALIDATION_ERROR'
+  | 'UNKNOWN_ERROR'
+  | 'AUTHORIZATION_ERROR'
+  /** The MCP server address resolves to a private/reserved IP refused by the SSRF policy */
+  | 'SSRF_BLOCKED';
 
-/* eslint-disable typescript-sort-keys/string-enum */
 export enum MCPInstallStep {
-  FETCHING_MANIFEST = 'FETCHING_MANIFEST',
+  AUTHORIZATION_REQUIRED = 'AUTHORIZATION_REQUIRED',
+  AUTHORIZING = 'AUTHORIZING',
   CHECKING_INSTALLATION = 'CHECKING_INSTALLATION',
-  DEPENDENCIES_REQUIRED = 'DEPENDENCIES_REQUIRED',
-  GETTING_SERVER_MANIFEST = 'GETTING_SERVER_MANIFEST',
-  CONFIGURATION_REQUIRED = 'CONFIGURATION_REQUIRED',
-  INSTALLING_PLUGIN = 'INSTALLING_PLUGIN',
   COMPLETED = 'COMPLETED',
+  CONFIGURATION_REQUIRED = 'CONFIGURATION_REQUIRED',
+  DEPENDENCIES_REQUIRED = 'DEPENDENCIES_REQUIRED',
   ERROR = 'Error',
+  FETCHING_MANIFEST = 'FETCHING_MANIFEST',
+  GETTING_SERVER_MANIFEST = 'GETTING_SERVER_MANIFEST',
+  INSTALLING_PLUGIN = 'INSTALLING_PLUGIN',
 }
 
-/* eslint-enable */
 export interface CheckMcpInstallParams {
   /**
    * Installation details
@@ -206,8 +218,15 @@ export interface McpConnection {
     token?: string;
     type: 'none' | 'bearer' | 'oauth2';
   };
+  /**
+   * The device a server that runs on the user's device (stdio, or HTTP reached
+   * from the device) is pinned to. Absent: the device is picked automatically.
+   */
+  boundDeviceId?: string;
   // STDIO connection parameters
   command?: string;
+  /** HTTP only: `device` reaches the server from the user's device (`McpConnectVia`). */
+  connectVia?: McpConnectVia;
   env?: Record<string, string>;
   headers?: Record<string, string>;
   type: 'http' | 'stdio';
@@ -242,7 +261,7 @@ export const StreamableHTTPAuthSchema = z
  */
 export const GetStreamableMcpServerManifestInputSchema = z.object({
   auth: StreamableHTTPAuthSchema,
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   identifier: z.string(),
   metadata: z
     .object({

@@ -1,8 +1,11 @@
 'use client';
 
-import { Flexbox, type FlexboxProps } from '@lobehub/ui';
-import { cssVar, useTheme } from 'antd-style';
-import { type PropsWithChildren, type ReactNode, memo } from 'react';
+import { type FlexboxProps } from '@lobehub/ui';
+import { cssVar, Flexbox, useTheme } from '@lobehub/ui';
+import { type PropsWithChildren, type ReactNode } from 'react';
+import { memo } from 'react';
+
+import { useInterfaceDensity } from '@/styles/density';
 
 interface SettingContainerProps extends FlexboxProps {
   addonAfter?: ReactNode;
@@ -13,10 +16,12 @@ interface SettingContainerProps extends FlexboxProps {
 const SettingContainer = memo<PropsWithChildren<SettingContainerProps>>(
   ({ variant, maxWidth = 1024, children, addonAfter, addonBefore, style, ...rest }) => {
     const theme = useTheme(); // Keep for colorBgContainerSecondary (not in cssVar)
+    const compact = useInterfaceDensity() === 'compact';
     return (
       <Flexbox
         align={'center'}
         height={'100%'}
+        width={'100%'}
         style={{
           background:
             variant === 'secondary' ? theme.colorBgContainerSecondary : cssVar.colorBgContainer,
@@ -24,17 +29,16 @@ const SettingContainer = memo<PropsWithChildren<SettingContainerProps>>(
           overflowY: 'auto',
           ...style,
         }}
-        width={'100%'}
         {...rest}
       >
         {addonBefore}
         <Flexbox
           flex={1}
-          gap={36}
+          gap={compact ? 24 : 36}
+          width={'100%'}
           style={{
             maxWidth,
           }}
-          width={'100%'}
         >
           {children}
         </Flexbox>

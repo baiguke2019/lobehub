@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { LayersEnum, MemorySourceType, MergeStrategyEnum, TypesEnum } from '@lobechat/types';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,7 +8,6 @@ import { idGenerator } from '@/database/utils/idGenerator';
 
 import { getTestDB } from '../../core/getTestDB';
 import {
-  topics,
   userMemories,
   userMemoriesContexts,
   userMemoriesExperiences,
@@ -16,15 +15,15 @@ import {
   userMemoriesPreferences,
   users,
 } from '../../schemas';
-import { LobeChatDatabase } from '../../type';
-import {
+import type { LobeChatDatabase } from '../../type';
+import type {
   BaseCreateUserMemoryParams,
   CreateUserMemoryContextParams,
   CreateUserMemoryExperienceParams,
   CreateUserMemoryIdentityParams,
   CreateUserMemoryPreferenceParams,
-  UserMemoryModel,
 } from '../userMemory';
+import { UserMemoryModel } from '../userMemory';
 
 const serverDB: LobeChatDatabase = await getTestDB();
 
@@ -38,17 +37,12 @@ const userMemoryModel = new UserMemoryModel(serverDB, userId);
  * @returns Normalized random vector
  */
 function generateRandomEmbedding(dimensions: number = 1024): number[] {
-  const vector = Array(dimensions)
-    .fill(0)
-    .map(() => Math.random() * 2 - 1); // Random values between -1 and 1
+  const vector = Array.from({ length: dimensions }, () => Math.random() * 2 - 1); // Random values between -1 and 1
 
   // Normalize the vector
   const magnitude = Math.sqrt(vector.reduce((sum, val) => sum + val * val, 0));
   return vector.map((val) => val / magnitude);
 }
-
-const mockEmbedding = generateRandomEmbedding();
-const mockEmbedding2 = generateRandomEmbedding();
 
 function createAxisVector(dimensions: number = 1024, index: number = 0): number[] {
   return Array.from({ length: dimensions }, (_, i) => (i === index ? 1 : 0));
@@ -1252,7 +1246,10 @@ describe('UserMemoryModel', () => {
       const created = await userMemoryModel.create(
         generateRandomCreateUserMemoryExperienceParams(),
       );
-
+      // Backdate both stamps: create (DB now()) and update (JS clock) can share a millisecond.
+      await serverDB.execute(
+        sql`UPDATE user_memories SET created_at = created_at - interval '1 minute', updated_at = created_at - interval '1 minute' WHERE id = ${created.id}`,
+      );
       await userMemoryModel.update(created.id, {
         memoryCategory: 'updated-category',
         summary: 'Updated summary',
@@ -1266,7 +1263,7 @@ describe('UserMemoryModel', () => {
       expect(updated?.memoryCategory).toBe('updated-category');
       expect(updated?.summary).toBe('Updated summary');
       expect(updated?.title).toBe('Updated title');
-      expect(updated?.updatedAt.getTime()).toBeGreaterThan(created.createdAt.getTime());
+      expect(updated?.updatedAt.getTime()).toBeGreaterThan(updated!.createdAt.getTime());
     });
 
     it('ignores updates for memories owned by other users', async () => {
@@ -2059,7 +2056,7 @@ describe('UserMemoryModel', () => {
       // accessedAt should be updated (either later or same if test runs fast)
       if (initialAccessedAt && afterIdentity!.accessedAt) {
         expect(afterIdentity!.accessedAt.getTime()).toBeGreaterThanOrEqual(
-          initialAccessedAt.getTime()
+          initialAccessedAt.getTime(),
         );
       }
     });

@@ -1,17 +1,15 @@
+import { getBuiltinStreaming } from '@lobechat/builtin-tools/streamings';
 import { type ChatToolResult, type ToolIntervention } from '@lobechat/types';
 import { safeParsePartialJSON } from '@lobechat/utils';
 import { Flexbox } from '@lobehub/ui';
-import { Suspense, memo } from 'react';
+import { memo, Suspense } from 'react';
 
-import { getBuiltinStreaming } from '@/tools/streamings';
-
+import { useIsTimedOutUnanswered } from '../../../../hooks/useDeadlineClock';
 import AbortResponse from './AbortResponse';
-import ErrorResponse from './ErrorResponse';
-import Intervention from './Intervention';
-import ModeSelector from './Intervention/ModeSelector';
 import LoadingPlaceholder from './LoadingPlaceholder';
 import RejectedResponse from './RejectedResponse';
 import ToolRender from './Render';
+import { shouldShowCustomToolRender } from './shouldShowCustomToolRender';
 
 interface RenderProps {
   apiName: string;
@@ -54,24 +52,38 @@ const Render = memo<RenderProps>(
     isToolCalling,
     showCustomToolRender,
   }) => {
-    if (toolMessageId && intervention?.status === 'pending' && !disableEditing) {
+    // A question whose producer stopped waiting is no longer offered as a card
+    // (`getPendingInterventions` drops it), so the inline row is the only place
+    // left to say what happened — returning null here would leave a silent gap
+    // where the tool call was.
+    // Live: flips at the producer's deadline even when nothing else re-renders
+    // this row, so the row speaks up the moment the card leaves the screen.
+    const timedOut = useIsTimedOutUnanswered(intervention, result?.state);
+
+    // Pending interventions are rendered in the bottom InterventionBar, not inline
+    if (!timedOut && toolMessageId && intervention?.status === 'pending' && !disableEditing) {
+      return null;
+    }
+
+    if (timedOut) {
+      return <RejectedResponse timedOut apiName={apiName} />;
+    }
+
+    // The producer gave up because its session ended (the run stopped): no one
+    // rejected anything, and the raw reason is not copy.
+    const sessionEnded = intervention?.rejectedReason === 'session_ended';
+    if (intervention?.status === 'rejected' && !sessionEnded) {
       return (
-        <Intervention
+        <RejectedResponse
           apiName={apiName}
-          id={toolMessageId}
-          identifier={identifier}
-          requestArgs={requestArgs || ''}
-          toolCallId={toolCallId}
+          reason={intervention.rejectedReason}
+          skipped={intervention.skipped}
         />
       );
     }
 
-    if (intervention?.status === 'rejected') {
-      return <RejectedResponse reason={intervention.rejectedReason} />;
-    }
-
-    if (intervention?.status === 'aborted') {
-      return <AbortResponse />;
+    if (intervention?.status === 'aborted' || intervention?.status === 'rejected') {
+      return <AbortResponse sessionEnded={sessionEnded} />;
     }
 
     // Handle arguments streaming state
@@ -97,31 +109,11 @@ const Render = memo<RenderProps>(
       return null;
     }
 
-    // Handle error state
-    if (result.error) {
-      return (
-        <ErrorResponse
-          {...result.error}
-          id={messageId}
-          plugin={
-            type
-              ? ({
-                  apiName,
-                  arguments: requestArgs || '',
-                  identifier,
-                  type,
-                } as any)
-              : undefined
-          }
-        />
-      );
-    }
-
     const placeholder = (
       <LoadingPlaceholder
+        loading
         apiName={apiName}
         identifier={identifier}
-        loading
         messageId={messageId}
         requestArgs={requestArgs}
         toolCallId={toolCallId}
@@ -136,21 +128,21 @@ const Render = memo<RenderProps>(
           <ToolRender
             content={result.content || ''}
             messageId={toolMessageId}
+            pluginState={result.state}
+            toolCallId={toolCallId}
             plugin={{
               apiName,
               arguments: requestArgs || '',
               identifier,
               type: type as any,
             }}
-            pluginState={result.state}
-            showCustomToolRender={showCustomToolRender}
-            toolCallId={toolCallId}
+            showCustomToolRender={shouldShowCustomToolRender({
+              apiName,
+              identifier,
+              result,
+              showCustomToolRender,
+            })}
           />
-          {!disableEditing && (
-            <div>
-              <ModeSelector />
-            </div>
-          )}
         </Flexbox>
       </Suspense>
     );

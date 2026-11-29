@@ -4,17 +4,26 @@ import {
   type AgentListResponse,
 } from '@lobehub/market-sdk';
 
+import { type MarketUserProfile } from '@/layout/AuthProvider/MarketAuth/types';
 import { lambdaClient } from '@/libs/trpc/client';
-import type {
-  AgentForkRequest,
-  AgentForkResponse,
-  AgentForkSourceResponse,
-  AgentForksResponse,
-  AgentGroupForkRequest,
-  AgentGroupForkResponse,
-  AgentGroupForkSourceResponse,
-  AgentGroupForksResponse,
+import { discoverService } from '@/services/discover';
+import {
+  type AgentForkBatchInput,
+  type AgentForkSourceResponse,
+  type AgentForksResponse,
+  type AgentGroupForkRequest,
+  type AgentGroupForkResponse,
+  type AgentGroupForkSourceResponse,
+  type AgentGroupForksResponse,
+  type SkillSorts,
 } from '@/types/discover';
+import { isTrpcErrorCode } from '@/utils/trpcError';
+
+/** One text file of a Market skill package, path relative to the package root. */
+export interface MarketSkillPackageFile {
+  content: string;
+  path: string;
+}
 
 interface GetOwnAgentsParams {
   page?: number;
@@ -22,17 +31,9 @@ interface GetOwnAgentsParams {
 }
 
 export class MarketApiService {
-  /**
-   * @deprecated This method is no longer needed as authentication is now handled
-   * automatically through tRPC middleware. Keeping for backward compatibility.
-   */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  setAccessToken(_token: string) {
-    // No-op: Authentication is now handled through tRPC authedProcedure middleware
-  }
-
   // Create new agent
   async createAgent(agentData: {
+    actAs?: number;
     homepage?: string;
     identifier: string;
     isFeatured?: boolean;
@@ -45,7 +46,9 @@ export class MarketApiService {
   }
 
   // Get agent detail by identifier
-  async getAgentDetail(identifier: string): Promise<AgentItemDetail & { forkedFromAgentId?: string }> {
+  async getAgentDetail(
+    identifier: string,
+  ): Promise<AgentItemDetail & { forkedFromAgentId?: string }> {
     return lambdaClient.market.agent.getAgentDetail.query({
       identifier,
     }) as Promise<AgentItemDetail>;
@@ -63,6 +66,7 @@ export class MarketApiService {
 
   // Create agent version
   async createAgentVersion(versionData: {
+    actAs?: number;
     a2aProtocolVersion?: string;
     avatar?: string;
     category?: string;
@@ -92,16 +96,6 @@ export class MarketApiService {
     return lambdaClient.market.agent.createAgentVersion.mutate(versionData);
   }
 
-  // Publish agent (make it visible in marketplace)
-  async publishAgent(identifier: string): Promise<void> {
-    await lambdaClient.market.agent.publishAgent.mutate({ identifier });
-  }
-
-  // Unpublish agent (hide from marketplace, can be republished)
-  async unpublishAgent(identifier: string): Promise<void> {
-    await lambdaClient.market.agent.unpublishAgent.mutate({ identifier });
-  }
-
   // Deprecate agent (permanently hide, cannot be republished)
   async deprecateAgent(identifier: string): Promise<void> {
     await lambdaClient.market.agent.deprecateAgent.mutate({ identifier });
@@ -115,17 +109,14 @@ export class MarketApiService {
   // ==================== Fork Agent API ====================
 
   /**
-   * Fork an agent
-   * @param sourceIdentifier - Source agent identifier
-   * @param forkData - Fork request parameters
+   * Fork one or more agents in a single batch.
+   *
+   * Best-effort: each item is reported individually with `success` true or
+   * false. A failed item does not abort the rest of the batch.
    */
-  async forkAgent(
-    sourceIdentifier: string,
-    forkData: AgentForkRequest,
-  ): Promise<AgentForkResponse> {
+  async forkAgent(items: AgentForkBatchInput[]) {
     return lambdaClient.market.agent.forkAgent.mutate({
-      sourceIdentifier,
-      ...forkData,
+      items,
     });
   }
 
@@ -153,14 +144,6 @@ export class MarketApiService {
     return lambdaClient.market.agentGroup.getAgentGroupDetail.query({
       identifier,
     }) as Promise<any>;
-  }
-
-  async publishAgentGroup(identifier: string): Promise<void> {
-    await lambdaClient.market.agentGroup.publishAgentGroup.mutate({ identifier });
-  }
-
-  async unpublishAgentGroup(identifier: string): Promise<void> {
-    await lambdaClient.market.agentGroup.unpublishAgentGroup.mutate({ identifier });
   }
 
   async deprecateAgentGroup(identifier: string): Promise<void> {
@@ -199,6 +182,82 @@ export class MarketApiService {
    */
   async getAgentGroupForkSource(identifier: string): Promise<AgentGroupForkSourceResponse> {
     return lambdaClient.market.agentGroup.getAgentGroupForkSource.query({ identifier });
+  }
+
+  // ==================== Skills API ====================
+
+  /**
+   * Search for skills in the LobeHub Market
+   */
+  async searchSkill(params: {
+    category?: string;
+    locale?: string;
+    order?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+    q?: string;
+    sort?: SkillSorts;
+  }) {
+    await discoverService.safeInjectMPToken();
+
+    return lambdaClient.market.skill.getSkillList.query(params);
+  }
+
+  /**
+   * Get skill download URL from market
+   */
+  getSkillDownloadUrl(identifier: string): string {
+    const marketBaseUrl = process.env.NEXT_PUBLIC_MARKET_BASE_URL || 'https://market.lobehub.com';
+    return `${marketBaseUrl}/api/v1/skills/${identifier}/download`;
+  }
+
+  /**
+   * Download a skill package and return its text files, without the top-level
+   * directory prefix, `SKILL.md` (the detail endpoint serves it) and macOS
+   * metadata entries.
+   */
+  async getSkillPackageFiles(identifier: string): Promise<MarketSkillPackageFile[]> {
+    const res = await fetch(this.getSkillDownloadUrl(encodeURIComponent(identifier)));
+    if (!res.ok) throw new Error(`Skill package download failed: ${res.status}`);
+    const buf = await res.arrayBuffer();
+    const { unzip } = await import('fflate');
+
+    return new Promise((resolve, reject) => {
+      unzip(new Uint8Array(buf), (err, entries) => {
+        if (err) return reject(err);
+
+        const decoder = new TextDecoder();
+        const files: MarketSkillPackageFile[] = [];
+        for (const [rawPath, data] of Object.entries(entries)) {
+          if (rawPath.endsWith('/') || rawPath.includes('__MACOSX')) continue;
+
+          // Strip the top-level directory prefix (e.g. "skill-name/")
+          const slashIdx = rawPath.indexOf('/');
+          const path = slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : rawPath;
+          if (!path || path === 'SKILL.md') continue;
+
+          files.push({ content: decoder.decode(data), path });
+        }
+
+        files.sort((a, b) => a.path.localeCompare(b.path));
+        resolve(files);
+      });
+    });
+  }
+
+  /**
+   * The Market profile of a username, or `null` when that account has not
+   * created a Market profile yet (the server answers NOT_FOUND).
+   */
+  async getUserProfile(username: string): Promise<MarketUserProfile | null> {
+    try {
+      return (await lambdaClient.market.user.getUserByUsername.query({
+        username,
+      })) as MarketUserProfile;
+    } catch (error) {
+      if (isTrpcErrorCode(error, 'NOT_FOUND')) return null;
+      throw error;
+    }
   }
 }
 

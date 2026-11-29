@@ -1,78 +1,85 @@
-/* eslint-disable sort-keys-fix/sort-keys-fix, typescript-sort-keys/interface */
 // Disable the auto sort key eslint rule to make the code more logic and readable
-import { LOADING_FLAT } from '@lobechat/const';
-import { chainSummaryTitle } from '@lobechat/prompts';
+import { LOADING_FLAT, TRACING_SCENARIOS } from '@lobechat/const';
+import {
+  chainSummaryTitle,
+  TOPIC_TITLE_JSON_SCHEMA,
+  TOPIC_TITLE_PROMPT_VERSION,
+} from '@lobechat/prompts';
 import {
   type CreateMessageParams,
   type IThreadType,
+  RequestTrigger,
   type ThreadItem,
   type UIChatMessage,
 } from '@lobechat/types';
 import isEqual from 'fast-deep-equal';
-import type { SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
 
-import { mutate, useClientDataSWR } from '@/libs/swr';
-import { chatService } from '@/services/chat';
+import { createReplicaSlice, recordLens, type ReplicaSyncResult } from '@/libs/replica';
+import { aiChatService } from '@/services/aiChat';
 import { threadService } from '@/services/thread';
 import { threadSelectors } from '@/store/chat/selectors';
 import { type ChatStore } from '@/store/chat/store';
-import { globalHelpers } from '@/store/global/helpers';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
+import { type StoreSetter } from '@/store/types';
 import { useUserStore } from '@/store/user';
-import { systemAgentSelectors } from '@/store/user/selectors';
-import { merge } from '@/utils/merge';
+import { systemAgentSelectors, userGeneralSettingsSelectors } from '@/store/user/selectors';
 import { setNamespace } from '@/utils/storeDebug';
 
-import { displayMessageSelectors } from '../message/selectors';
 import { PortalViewType } from '../portal/initialState';
-import { type ThreadDispatch, threadReducer } from './reducer';
+import { threadListResource } from './projection';
+import { type ThreadDispatch } from './reducer';
+import { threadReducer } from './reducer';
 import { genParentMessages } from './selectors';
 
 const n = setNamespace('thd');
-const SWR_USE_FETCH_THREADS = 'SWR_USE_FETCH_THREADS';
 
-export interface ChatThreadAction {
-  // update
-  updateThreadInputMessage: (message: string) => void;
-  refreshThreads: () => Promise<void>;
-  createThread: (params: {
-    message: CreateMessageParams;
-    sourceMessageId: string;
-    topicId: string;
-    type: IThreadType;
-  }) => Promise<{ threadId: string; messageId: string }>;
-  openThreadCreator: (messageId: string) => void;
-  openThreadInPortal: (threadId: string, sourceMessageId?: string | null) => void;
-  closeThreadPortal: () => void;
-  useFetchThreads: (enable: boolean, topicId?: string) => SWRResponse<ThreadItem[]>;
-  summaryThreadTitle: (threadId: string, messages: UIChatMessage[]) => Promise<void>;
-  updateThreadTitle: (id: string, title: string) => Promise<void>;
-  removeThread: (id: string) => Promise<void>;
-  switchThread: (id: string) => void;
+type Setter = StoreSetter<ChatStore>;
+/** Window in which mounts syncing the same topic share one request. */
+export const THREAD_LIST_DEDUPING_INTERVAL = 10_000;
 
-  internal_updateThreadTitleInSummary: (id: string, title: string) => void;
-  internal_updateThreadLoading: (id: string, loading: boolean) => void;
-  internal_updateThread: (id: string, data: Partial<ThreadItem>) => Promise<void>;
-  internal_dispatchThread: (payload: ThreadDispatch, action?: any) => void;
-}
+export const chatThreadMessage = (set: Setter, get: () => ChatStore, _api?: unknown) =>
+  new ChatThreadActionImpl(set, get, _api);
 
-export const chatThreadMessage: StateCreator<
-  ChatStore,
-  [['zustand/devtools', never]],
-  [],
-  ChatThreadAction
-> = (set, get) => ({
-  updateThreadInputMessage: (message) => {
-    if (isEqual(message, get().threadInputMessage)) return;
+export class ChatThreadActionImpl {
+  readonly #get: () => ChatStore;
+  readonly #set: Setter;
+  /** Sub-threads per topic, viewed as `threadMaps[topicId]`. */
+  readonly #threadList;
 
-    set({ threadInputMessage: message }, false, n(`updateThreadInputMessage`, message));
-  },
+  constructor(set: Setter, get: () => ChatStore, _api?: unknown) {
+    void _api;
+    this.#set = set;
+    this.#get = get;
+    this.#threadList = createReplicaSlice(threadListResource, {
+      actionPrefix: n('threadList'),
+      fetcher: (topicId) => threadService.getThreads(topicId),
+      get,
+      set,
+      stateKey: 'threadListReplica',
+      view: recordLens<ChatStore, ThreadItem[]>('threadMaps'),
+    });
+  }
 
-  openThreadCreator: (messageId) => {
-    const { activeAgentId, activeTopicId, newThreadMode, replaceMessages } = get();
+  updateThreadInputMessage = (message: string): void => {
+    if (isEqual(message, this.#get().threadInputMessage)) return;
 
-    // Get parent messages up to and including the source message
-    const displayMessages = displayMessageSelectors.activeDisplayMessages(get());
+    this.#set({ threadInputMessage: message }, false, n(`updateThreadInputMessage`, message));
+  };
+
+  openThreadCreator = (messageId: string): void => {
+    const { activeAgentId, activeGroupId, activeTopicId, newThreadMode, replaceMessages } =
+      this.#get();
+
+    // Always use main scope key to get messages, not activeDisplayMessages,
+    // because activeDisplayMessages includes activeThreadId in the key.
+    // When inside a subtopic, that would return thread-scoped messages
+    // instead of main conversation messages, causing the fork to fail ().
+    const mainKey = messageMapKey({
+      agentId: activeAgentId,
+      groupId: activeGroupId,
+      topicId: activeTopicId,
+    });
+    const displayMessages = this.#get().messagesMap[mainKey] || [];
     // Filter out messages that have threadId (they belong to other threads)
     const mainMessages = displayMessages.filter((m) => !m.threadId);
     const parentMessages = genParentMessages(mainMessages, messageId, newThreadMode);
@@ -89,38 +96,65 @@ export const chatThreadMessage: StateCreator<
       replaceMessages(parentMessages, { action: 'initThreadMessages', context });
     }
 
-    set(
+    this.#set(
       { threadStartMessageId: messageId, portalThreadId: undefined, startToForkThread: true },
       false,
       'openThreadCreator',
     );
     // Push Thread view to portal stack instead of togglePortal
-    get().pushPortalView({ type: PortalViewType.Thread, startMessageId: messageId });
-  },
-  openThreadInPortal: (threadId, sourceMessageId) => {
-    set(
+    this.#get().pushPortalView({ type: PortalViewType.Thread, startMessageId: messageId });
+  };
+
+  openThreadInPortal = (threadId: string, sourceMessageId?: string | null): void => {
+    this.#set(
       { portalThreadId: threadId, threadStartMessageId: sourceMessageId, startToForkThread: false },
       false,
       'openThreadInPortal',
     );
     // Push Thread view to portal stack with threadId
-    get().pushPortalView({
+    this.#get().pushPortalView({
       type: PortalViewType.Thread,
       threadId,
       startMessageId: sourceMessageId ?? undefined,
     });
-  },
+  };
 
-  closeThreadPortal: () => {
-    set(
+  /**
+   * Sync the portal slice's thread state to a freshly-created thread *without*
+   * pushing a Thread view onto the portal stack. Use after `sendMessage`
+   * creates a thread from a panel-hosted ConversationProvider (e.g. the
+   * Document portal's FloatingChatPanel) so portal-bound selectors resolve to
+   * the persisted thread while the host view remains visible.
+   */
+  syncThreadInPortal = (threadId: string, sourceMessageId?: string | null): void => {
+    this.#set(
+      { portalThreadId: threadId, startToForkThread: false, threadStartMessageId: sourceMessageId },
+      false,
+      'syncThreadInPortal',
+    );
+  };
+
+  closeThreadPortal = (): void => {
+    this.#set(
       { threadStartMessageId: undefined, portalThreadId: undefined, startToForkThread: undefined },
       false,
       'closeThreadPortal',
     );
-    get().clearPortalStack();
-  },
-  createThread: async ({ message, sourceMessageId, topicId, type }) => {
-    set({ isCreatingThread: true }, false, n('creatingThread/start'));
+    this.#get().clearPortalStack();
+  };
+
+  createThread = async ({
+    message,
+    sourceMessageId,
+    topicId,
+    type,
+  }: {
+    message: CreateMessageParams;
+    sourceMessageId: string;
+    topicId: string;
+    type: IThreadType;
+  }): Promise<{ threadId: string; messageId: string }> => {
+    this.#set({ isCreatingThread: true }, false, n('creatingThread/start'));
 
     const data = await threadService.createThreadWithMessage({
       topicId,
@@ -128,95 +162,137 @@ export const chatThreadMessage: StateCreator<
       type,
       message,
     });
-    set({ isCreatingThread: false }, false, n('creatingThread/end'));
+    this.#set({ isCreatingThread: false }, false, n('creatingThread/end'));
 
     return data;
-  },
+  };
 
-  useFetchThreads: (enable, topicId) =>
-    useClientDataSWR<ThreadItem[]>(
-      enable && !!topicId ? [SWR_USE_FETCH_THREADS, topicId] : null,
-      async ([, topicId]: [string, string]) => threadService.getThreads(topicId),
-      {
-        onSuccess: (threads) => {
-          const nextMap = { ...get().threadMaps, [topicId!]: threads };
+  /**
+   * Fetch orchestration for a topic's sub-threads. Hydrates the persisted list,
+   * then revalidates; results land in `threadMaps` — read them through
+   * `threadSelectors`, never from this hook.
+   */
+  useFetchThreads = (enable: boolean, topicId?: string): ReplicaSyncResult =>
+    // The conversation's ThreadHydration and the sidebar list both sync the
+    // active topic; collapse their mounts into one request.
+    this.#threadList.useSync(topicId || null, {
+      dedupingInterval: THREAD_LIST_DEDUPING_INTERVAL,
+      enabled: enable,
+    });
 
-          // no need to update map if the threads have been init and the map is the same
-          if (get().threadsInit && isEqual(nextMap, get().threadMaps)) return;
+  /**
+   * Seed a topic's persisted thread list before its first paint (route loader).
+   * Best-effort: a miss is not an error, and the caller bounds the wait.
+   */
+  preHydrateThreads = async (topicId?: string): Promise<boolean> => {
+    if (!topicId) return false;
 
-          set(
-            { threadMaps: nextMap, threadsInit: true },
-            false,
-            n('useFetchThreads(success)', { topicId }),
-          );
-        },
-      },
-    ),
+    const scope = threadListResource.scope.get();
+    this.#threadList.ensureScope(scope);
 
-  refreshThreads: async () => {
-    const topicId = get().activeTopicId;
+    return this.#threadList.hydrate(topicId, scope);
+  };
+
+  /**
+   * Refetch the active topic's threads after a write, whether or not a list is
+   * mounted. Fire-and-forget callers rely on it never rejecting.
+   */
+  refreshThreads = async (topicId = this.#get().activeTopicId): Promise<void> => {
     if (!topicId) return;
 
-    return mutate([SWR_USE_FETCH_THREADS, topicId]);
-  },
-  removeThread: async (id) => {
-    await threadService.removeThread(id);
-    await get().refreshThreads();
-
-    if (get().activeThreadId === id) {
-      set({ activeThreadId: undefined });
+    try {
+      await this.#threadList.fetch(topicId, { fresh: true });
+    } catch (error) {
+      console.error('[refreshThreads] failed to refresh threads:', error);
     }
-  },
-  switchThread: async (id) => {
-    set({ activeThreadId: id }, false, n('toggleTopic'));
-  },
-  updateThreadTitle: async (id, title) => {
-    await get().internal_updateThread(id, { title });
-  },
+  };
 
-  summaryThreadTitle: async (threadId, messages) => {
-    const { internal_updateThreadTitleInSummary, internal_updateThreadLoading } = get();
-    const portalThread = threadSelectors.currentPortalThread(get());
+  removeThread = async (id: string): Promise<void> => {
+    const topicId = this.#topicIdOfThread(id);
+
+    if (topicId) {
+      // Drops the row from the view and the persisted copy at once, so a failed
+      // refetch (or a reload) cannot bring it back; rolls back if the server
+      // rejects the delete.
+      await this.#threadList.optimistic(
+        topicId,
+        (threads) => threads.filter((thread) => thread.id !== id),
+        () => threadService.removeThread(id),
+      );
+    } else {
+      await threadService.removeThread(id);
+    }
+    await this.#get().refreshThreads(topicId);
+
+    if (this.#get().activeThreadId === id) {
+      this.#set({ activeThreadId: undefined });
+    }
+  };
+
+  switchThread = async (id: string): Promise<void> => {
+    this.#set({ activeThreadId: id }, false, n('toggleTopic'));
+  };
+
+  updateThreadTitle = async (id: string, title: string): Promise<void> => {
+    await this.#get().internal_updateThread(id, { title });
+  };
+
+  summaryThreadTitle = async (threadId: string, messages: UIChatMessage[]): Promise<void> => {
+    const { internal_updateThreadTitleInSummary, internal_updateThreadLoading } = this.#get();
+    const portalThread = threadSelectors.currentPortalThread(this.#get());
     if (!portalThread) return;
 
     internal_updateThreadTitleInSummary(threadId, LOADING_FLAT);
 
-    let output = '';
-    const threadConfig = systemAgentSelectors.thread(useUserStore.getState());
+    const { model, provider } = systemAgentSelectors.thread(useUserStore.getState());
 
-    await chatService.fetchPresetTaskResult({
-      onError: () => {
-        internal_updateThreadTitleInSummary(threadId, portalThread.title);
-      },
-      onFinish: async (text) => {
-        await get().internal_updateThread(threadId, { title: text });
-      },
-      onLoadingChange: (loading) => {
-        internal_updateThreadLoading(threadId, loading);
-      },
-      onMessageHandle: (chunk) => {
-        switch (chunk.type) {
-          case 'text': {
-            output += chunk.text;
-          }
-        }
+    const restorePreviousTitle = () => {
+      internal_updateThreadTitleInSummary(threadId, portalThread.title);
+    };
 
-        internal_updateThreadTitleInSummary(threadId, output);
-      },
-      params: merge(threadConfig, chainSummaryTitle(messages, globalHelpers.getCurrentLanguage())),
-    });
-  },
+    // Structured generation, same as `summaryTopicTitle` — see the note there.
+    internal_updateThreadLoading(threadId, true);
+    try {
+      const { data } = await aiChatService.generateJSON(
+        {
+          ...chainSummaryTitle(
+            messages,
+            userGeneralSettingsSelectors.currentResponseLanguage(useUserStore.getState()),
+          ),
+          metadata: { trigger: RequestTrigger.ThreadTitle },
+          model,
+          provider,
+          schema: TOPIC_TITLE_JSON_SCHEMA,
+          tracing: {
+            promptVersion: TOPIC_TITLE_PROMPT_VERSION,
+            scenario: TRACING_SCENARIOS.TopicTitle,
+            schemaName: TOPIC_TITLE_JSON_SCHEMA.name,
+          },
+        },
+        new AbortController(),
+      );
 
-  // Internal process method of the topics
-  internal_updateThreadTitleInSummary: (id, title) => {
-    get().internal_dispatchThread(
+      const title = (data as { title?: string } | undefined)?.title?.trim();
+      if (!title) return restorePreviousTitle();
+
+      await this.#get().internal_updateThread(threadId, { title });
+    } catch (error) {
+      console.error('[summaryThreadTitle] failed to generate a title:', error);
+      restorePreviousTitle();
+    } finally {
+      internal_updateThreadLoading(threadId, false);
+    }
+  };
+
+  internal_updateThreadTitleInSummary = (id: string, title: string): void => {
+    this.#get().internal_dispatchThread(
       { type: 'updateThread', id, value: { title } },
       'updateThreadTitleInSummary',
     );
-  },
+  };
 
-  internal_updateThreadLoading: (id, loading) => {
-    set(
+  internal_updateThreadLoading = (id: string, loading: boolean): void => {
+    this.#set(
       (state) => {
         if (loading) return { threadLoadingIds: [...state.threadLoadingIds, id] };
 
@@ -225,24 +301,55 @@ export const chatThreadMessage: StateCreator<
       false,
       n('updateThreadLoading'),
     );
-  },
+  };
 
-  internal_updateThread: async (id, data) => {
-    get().internal_dispatchThread({ type: 'updateThread', id, value: data });
+  internal_updateThread = async (id: string, data: Partial<ThreadItem>): Promise<void> => {
+    const topicId = this.#topicIdOfThread(id);
+    if (!topicId) return;
 
-    get().internal_updateThreadLoading(id, true);
-    await threadService.updateThread(id, data);
-    await get().refreshThreads();
-    get().internal_updateThreadLoading(id, false);
-  },
+    this.#get().internal_updateThreadLoading(id, true);
+    try {
+      // Rolls back on its own when the server rejects the update.
+      await this.#threadList.optimistic(
+        topicId,
+        (threads) => threadReducer(threads, { type: 'updateThread', id, value: data }),
+        () => threadService.updateThread(id, data),
+      );
+      await this.#get().refreshThreads(topicId);
+    } finally {
+      this.#get().internal_updateThreadLoading(id, false);
+    }
+  };
 
-  internal_dispatchThread: (payload, action) => {
-    const nextThreads = threadReducer(threadSelectors.currentTopicThreads(get()), payload);
-    const nextMap = { ...get().threadMaps, [get().activeTopicId!]: nextThreads };
+  /**
+   * The topic whose list holds the thread — the one the user is looking at,
+   * falling back to the active topic before any list has loaded.
+   */
+  #topicIdOfThread = (id: string): string | undefined => {
+    const { activeTopicId, threadMaps } = this.#get();
+    if (activeTopicId && threadMaps[activeTopicId]?.some((thread) => thread.id === id))
+      return activeTopicId;
 
-    // no need to update map if is the same
-    if (isEqual(nextMap, get().threadMaps)) return;
+    const owner = Object.entries(threadMaps).find(([, threads]) =>
+      threads?.some((thread) => thread.id === id),
+    );
 
-    set({ threadMaps: nextMap }, false, action ?? n(`dispatchThread/${payload.type}`));
-  },
-});
+    return owner?.[0] ?? activeTopicId;
+  };
+
+  /**
+   * Transient, in-memory patch of the active topic's threads (e.g. the loading
+   * title while a summary generates). Never persisted: confirmed writes go
+   * through `internal_updateThread`.
+   */
+  internal_dispatchThread = (payload: ThreadDispatch, _action?: string): void => {
+    const topicId = this.#get().activeTopicId;
+    if (!topicId) return;
+
+    this.#threadList.update(topicId, (threads) => threads && threadReducer(threads, payload), {
+      persist: false,
+    });
+  };
+}
+
+export type ChatThreadAction = Pick<ChatThreadActionImpl, keyof ChatThreadActionImpl>;

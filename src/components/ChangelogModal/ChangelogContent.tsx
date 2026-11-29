@@ -1,17 +1,18 @@
-import { Typography } from '@lobehub/ui';
+import { Divider, Typography } from '@lobehub/ui';
 import { Image } from '@lobehub/ui/mdx';
-import { Divider } from 'antd';
 import { Fragment, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
-import useSWR from 'swr';
+import { type Components } from 'react-markdown';
 import urlJoin from 'url-join';
 
 import { CustomMDX } from '@/components/mdx';
+import CollapsibleSection from '@/components/mdx/CollapsibleSection';
+import remarkCollapsibleSections from '@/components/mdx/remarkCollapsibleSections';
 import { OFFICIAL_SITE } from '@/const/url';
-import type { Locales } from '@/locales/resources';
-import { ChangelogService } from '@/server/services/changelog';
-import type { ChangelogIndexItem } from '@/types/changelog';
+import { type Locales } from '@/locales/resources';
+import { type ChangelogIndexItem } from '@/types/changelog';
 
+import { useChangelogModalPost } from './useChangelog';
 import VersionTag from './VersionTag';
 
 interface ChangelogContentProps {
@@ -24,16 +25,13 @@ interface PostItemProps extends ChangelogIndexItem {
 }
 
 const PostItem = ({ id, versionRange, locale, showDivider = true }: PostItemProps) => {
-  const { data } = useSWR([`changelog-post-${id}`, locale], async () => {
-    const changelogService = new ChangelogService();
-    return await changelogService.getPostById(id, { locale });
-  });
+  const data = useChangelogModalPost(id, locale);
 
   if (!data || !data.title) return null;
 
   return (
     <>
-      {showDivider && <Divider />}
+      {showDivider && <Divider style={{ marginBlock: 24 }} />}
       <Typography headerMultiple={0.2}>
         <a
           href={urlJoin(OFFICIAL_SITE, '/changelog', id)}
@@ -54,7 +52,11 @@ const PostItem = ({ id, versionRange, locale, showDivider = true }: PostItemProp
           />
         )}
         <Suspense fallback={<div>Loading...</div>}>
-          <CustomMDX source={data.content} />
+          <CustomMDX
+            components={{ 'collapsible-section': CollapsibleSection } as Components}
+            remarkPlugins={[remarkCollapsibleSections]}
+            source={data.content}
+          />
         </Suspense>
         <VersionTag range={versionRange} />
       </Typography>

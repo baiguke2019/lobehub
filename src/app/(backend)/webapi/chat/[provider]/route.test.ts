@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { LobeRuntimeAI, ModelRuntime } from '@lobechat/model-runtime';
+import { REQUEST_TOPIC_ID_HEADER } from '@lobechat/const';
+import { type LobeRuntimeAI } from '@lobechat/model-runtime';
+import { AgentRuntimeErrorType, ModelEmptyError, ModelRuntime } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
-import { getXorPayload } from '@lobechat/utils/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkAuthMethod } from '@/app/(backend)/middleware/auth/utils';
-import { LOBE_CHAT_AUTH_HEADER, OAUTH_AUTHORIZED } from '@/envs/auth';
+import { auth } from '@/auth';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 
 import { POST } from './route';
@@ -14,21 +14,22 @@ vi.mock('@/app/(backend)/middleware/auth/utils', () => ({
   checkAuthMethod: vi.fn(),
 }));
 
-vi.mock('@lobechat/utils/server', () => ({
-  getXorPayload: vi.fn(),
-}));
-
 vi.mock('@/server/modules/ModelRuntime', () => ({
   initModelRuntimeFromDB: vi.fn(),
   createTraceOptions: vi.fn().mockReturnValue({}),
 }));
 
-vi.mock('@/envs/auth', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/envs/auth')>();
-  return {
-    ...actual,
-  };
-});
+const resolveProviderRelay = vi.hoisted(() => vi.fn());
+vi.mock('@/server/modules/AgentRuntime/llmRelay/resolveLlmExecutionSite', () => ({
+  resolveProviderRelay,
+}));
+// A deployment that can relay (Agent Gateway + Redis); one that cannot keeps
+// calling the provider from the server.
+vi.mock('@/server/modules/AgentRuntime/redis', () => ({ getAgentRuntimeRedisClient: () => ({}) }));
+vi.mock('@/server/modules/AgentRuntime/factory', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createStreamEventManager: () => ({ openLlmRelayChannel: vi.fn(), sendLlmExecute: vi.fn() }),
+}));
 
 vi.mock('@/auth', () => ({
   auth: {
@@ -42,32 +43,47 @@ vi.mock('@/auth', () => ({
 let request: Request;
 beforeEach(() => {
   request = new Request(new URL('https://test.com'), {
-    headers: {
-      [LOBE_CHAT_AUTH_HEADER]: 'Bearer some-valid-token',
-      [OAUTH_AUTHORIZED]: 'true',
-    },
     method: 'POST',
     body: JSON.stringify({ model: 'test-model' }),
+  });
+
+  // Default: valid session
+  vi.mocked(auth.api.getSession).mockResolvedValue({
+    session: {} as any,
+    user: { id: 'test-user-id' } as any,
   });
 });
 
 afterEach(() => {
-  // 清除模拟调用历史
   vi.clearAllMocks();
+  resolveProviderRelay.mockResolvedValue(undefined);
 });
 
 describe('POST handler', () => {
+  describe('one-shot relay', () => {
+    // A provider only the user's device reaches (Ollama, LM Studio, a private
+    // base URL) is never dialed from the server: without a tab standing by to
+    // run it, the route answers with an explicit error instead.
+    it('answers ClientLlmExecutorUnavailable for a device-only provider with no tab attached', async () => {
+      resolveProviderRelay.mockResolvedValue({ runtimeProvider: 'ollama' });
+
+      const response = await POST(request, { params: Promise.resolve({ provider: 'ollama' }) });
+
+      expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
+      expect(await response.json()).toMatchObject({
+        body: {
+          error: { context: 'no_client_request', reason: 'no_executor' },
+          provider: 'ollama',
+        },
+        errorType: 'ClientLlmExecutorUnavailable',
+      });
+    });
+  });
+
   describe('init chat model', () => {
-    it('should initialize ModelRuntime correctly with valid authorization', async () => {
+    it('should initialize ModelRuntime correctly with valid session', async () => {
       const mockParams = Promise.resolve({ provider: 'test-provider' });
 
-      // 设置 getJWTPayload 的模拟返回值
-      vi.mocked(getXorPayload).mockReturnValueOnce({
-        apiKey: 'test-api-key',
-        azureApiVersion: 'v1',
-      });
-
-      // chat mock 需要返回一个 Response 对象，否则中间件访问 res.headers 会报错
       const mockChatResponse = new Response(JSON.stringify({ success: true }), {
         headers: { 'Content-Type': 'application/json' },
       });
@@ -76,102 +92,64 @@ describe('POST handler', () => {
         chat: vi.fn().mockResolvedValue(mockChatResponse),
       };
 
-      // Mock initModelRuntimeFromDB
       vi.mocked(initModelRuntimeFromDB).mockResolvedValue(new ModelRuntime(mockRuntime));
 
-      // 调用 POST 函数
       await POST(request as unknown as Request, { params: mockParams });
 
-      // 验证是否正确调用了模拟函数
-      expect(getXorPayload).toHaveBeenCalledWith('Bearer some-valid-token');
       expect(initModelRuntimeFromDB).toHaveBeenCalledWith(
         expect.anything(),
-        expect.any(String),
+        'test-user-id',
         'test-provider',
+        undefined,
       );
     });
 
-    it('should return Unauthorized error when LOBE_CHAT_AUTH_HEADER is missing', async () => {
+    it('should return Unauthorized error when no session exists', async () => {
+      vi.mocked(auth.api.getSession).mockResolvedValue(null);
+
       const mockParams = Promise.resolve({ provider: 'test-provider' });
-      const requestWithoutAuthHeader = new Request(new URL('https://test.com'), {
-        method: 'POST',
-        body: JSON.stringify({ model: 'test-model' }),
-      });
-
-      const response = await POST(requestWithoutAuthHeader, { params: mockParams });
-
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({
-        body: {
-          error: { errorType: 401 },
-          provider: 'test-provider',
-        },
-        errorType: 401,
-      });
-    });
-
-    it('should return InternalServerError error when throw a unknown error', async () => {
-      const mockParams = Promise.resolve({ provider: 'test-provider' });
-      vi.mocked(getXorPayload).mockImplementationOnce(() => {
-        throw new Error('unknown error');
-      });
 
       const response = await POST(request, { params: mockParams });
 
-      expect(response.status).toBe(500);
-      expect(await response.json()).toEqual({
-        body: {
-          error: {},
-          provider: 'test-provider',
-        },
-        errorType: 500,
-      });
+      expect(response.status).toBe(401);
     });
   });
 
   describe('chat', () => {
-    it('should correctly handle chat completion with valid payload', async () => {
-      vi.mocked(getXorPayload).mockReturnValueOnce({
-        apiKey: 'test-api-key',
-        azureApiVersion: 'v1',
-        userId: 'abc',
-      });
+    it.each([undefined, 'topic-123'])(
+      'should pass topic %s to chat runtime metadata',
+      async (topicId) => {
+        const mockParams = Promise.resolve({ provider: 'test-provider' });
+        const mockChatPayload = { message: 'Hello, world!' };
+        request = new Request(new URL('https://test.com'), {
+          method: 'POST',
+          headers: topicId ? { [REQUEST_TOPIC_ID_HEADER]: topicId } : {},
+          body: JSON.stringify(mockChatPayload),
+        });
 
-      const mockParams = Promise.resolve({ provider: 'test-provider' });
-      const mockChatPayload = { message: 'Hello, world!' };
-      request = new Request(new URL('https://test.com'), {
-        headers: { [LOBE_CHAT_AUTH_HEADER]: 'Bearer some-valid-token' },
-        method: 'POST',
-        body: JSON.stringify(mockChatPayload),
-      });
+        const mockChatResponse: any = { success: true, message: 'Reply from agent' };
+        const mockRuntime: LobeRuntimeAI = {
+          baseURL: 'abc',
+          chat: vi.fn().mockResolvedValue(mockChatResponse),
+        };
 
-      const mockChatResponse: any = { success: true, message: 'Reply from agent' };
-      const mockRuntime: LobeRuntimeAI = {
-        baseURL: 'abc',
-        chat: vi.fn().mockResolvedValue(mockChatResponse),
-      };
+        vi.mocked(initModelRuntimeFromDB).mockResolvedValue(new ModelRuntime(mockRuntime));
 
-      vi.mocked(initModelRuntimeFromDB).mockResolvedValue(new ModelRuntime(mockRuntime));
+        const response = await POST(request as unknown as Request, { params: mockParams });
 
-      const response = await POST(request as unknown as Request, { params: mockParams });
-
-      expect(response).toEqual(mockChatResponse);
-      expect(mockRuntime.chat).toHaveBeenCalledWith(mockChatPayload, {
-        user: expect.any(String),
-        signal: expect.anything(),
-      });
-    });
+        expect(response).toEqual(mockChatResponse);
+        expect(mockRuntime.chat).toHaveBeenCalledWith(mockChatPayload, {
+          metadata: { topicId },
+          user: 'test-user-id',
+          signal: expect.anything(),
+        });
+      },
+    );
 
     it('should return an error response when chat completion fails', async () => {
-      vi.mocked(getXorPayload).mockReturnValueOnce({
-        apiKey: 'test-api-key',
-        azureApiVersion: 'v1',
-      });
-
       const mockParams = Promise.resolve({ provider: 'test-provider' });
       const mockChatPayload = { message: 'Hello, world!' };
       request = new Request(new URL('https://test.com'), {
-        headers: { [LOBE_CHAT_AUTH_HEADER]: 'Bearer some-valid-token' },
         method: 'POST',
         body: JSON.stringify(mockChatPayload),
       });
@@ -203,6 +181,45 @@ describe('POST handler', () => {
         },
         errorType: 500,
       });
+    });
+    it('answers a structured error when the response body fails before its first byte', async () => {
+      // A routed chat buffers bytes until visible output, so an empty completion errors the
+      // body before anything is sent; returning it as-is made Next.js answer with its 500 page.
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new ModelEmptyError(undefined, { finishReason: 'MAX_TOKENS' }));
+        },
+      });
+      const mockRuntime: LobeRuntimeAI = {
+        baseURL: 'abc',
+        chat: vi.fn().mockResolvedValue(new Response(body)),
+      };
+      vi.mocked(initModelRuntimeFromDB).mockResolvedValue(new ModelRuntime(mockRuntime));
+
+      const response = await POST(request, {
+        params: Promise.resolve({ provider: 'test-provider' }),
+      });
+
+      expect(response.status).toBe(471);
+      expect(await response.json()).toMatchObject({
+        body: { provider: 'test-provider' },
+        errorType: AgentRuntimeErrorType.ModelEmptyCompletion,
+      });
+    });
+
+    it('streams a response whose body yields bytes', async () => {
+      const mockRuntime: LobeRuntimeAI = {
+        baseURL: 'abc',
+        chat: vi.fn().mockResolvedValue(new Response('event: text\ndata: "OK"\n\n')),
+      };
+      vi.mocked(initModelRuntimeFromDB).mockResolvedValue(new ModelRuntime(mockRuntime));
+
+      const response = await POST(request, {
+        params: Promise.resolve({ provider: 'test-provider' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('event: text\ndata: "OK"\n\n');
     });
   });
 });

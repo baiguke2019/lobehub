@@ -1,24 +1,18 @@
 import debug from 'debug';
+import { NextRequest } from 'next/server';
 
 import { FileModel } from '@/database/models/file';
 import { getServerDB } from '@/database/server';
-import { getRedisConfig } from '@/envs/redis';
-import { initializeRedis, isRedisEnabled } from '@/libs/redis';
+import { createLambdaContext } from '@/libs/trpc/lambda/context';
+import {
+  resolveEnterpriseContentScopes,
+  resolveManagedContentReader,
+} from '@/server/services/enterpriseKnowledge/contentAccess';
 import { FileService } from '@/server/services/file';
 
 const log = debug('lobe-file:proxy');
 
 type Params = Promise<{ id: string }>;
-
-const FILE_PROXY_KEY_PREFIX = 'file-proxy:';
-// Cache presigned URL for 4 minutes (URL expires in 5 minutes)
-const PRESIGNED_URL_CACHE_TTL = 240;
-
-const buildCacheKey = (id: string) => `${FILE_PROXY_KEY_PREFIX}${id}`;
-
-interface CachedFileData {
-  redirectUrl: string;
-}
 
 /**
  * File proxy service
@@ -26,31 +20,21 @@ interface CachedFileData {
  *
  * Features:
  * - Query database to get file record (without userId filter for public access)
- * - Generate access URL based on platform (desktop → local file, web → S3 presigned URL)
- * - Cache presigned URL in Redis to reduce S3 API calls
+ * - Generate a temporary S3 presigned preview URL
  * - Return 302 redirect
+ *
+ * Non-enterprise links remain public by id. The proxy URL is
+ * embedded in bare `<img>` tags, download links, and links shared to AI — none
+ * of which can attach auth headers/cookies. Adding `checkAuth` here would break
+ * every previously-shared `/f/:id` link. Distribution-managed enterprise
+ * content requires the current authenticated caller's library access.
  */
-export const GET = async (_req: Request, segmentData: { params: Params }) => {
+export const GET = async (req: Request, segmentData: { params: Params }) => {
   try {
     const params = await segmentData.params;
     const { id } = params;
 
     log('File proxy request: %s', id);
-
-    // Try to get cached presigned URL from Redis
-    const redisConfig = getRedisConfig();
-    const redisClient = isRedisEnabled(redisConfig) ? await initializeRedis(redisConfig) : null;
-
-    const cacheKey = buildCacheKey(id);
-    if (redisClient) {
-      const cachedStr = await redisClient.get(cacheKey);
-      const cached = cachedStr ? (JSON.parse(cachedStr) as CachedFileData) : null;
-      if (cached?.redirectUrl) {
-        log('Cache hit for file: %s', id);
-        return Response.redirect(cached.redirectUrl, 302);
-      }
-      log('Cache miss for file: %s', id);
-    }
 
     // Get database connection
     const db = await getServerDB();
@@ -65,20 +49,29 @@ export const GET = async (_req: Request, segmentData: { params: Params }) => {
       });
     }
 
+    // Classify with the owner's scope, then authorize the actual request. No
+    // storage URL may be created before the enterprise policy has passed.
+    try {
+      const scopes = await resolveEnterpriseContentScopes({ serverDB: db, userId: file.userId }, [
+        id,
+      ]);
+      if (scopes.has(id)) {
+        const reader = resolveManagedContentReader(await createLambdaContext(new NextRequest(req)));
+        if (!reader) return new Response('File not found', { status: 404 });
+        await resolveEnterpriseContentScopes({ serverDB: db, userId: reader }, [id]);
+      }
+    } catch {
+      return new Response('File not found', { status: 404 });
+    }
+
     // Create file service with file owner's userId
     const fileService = new FileService(db, file.userId);
 
-    // Web: Generate S3 presigned URL (5 minutes expiry)
-    const redirectUrl = await fileService.createPreSignedUrlForPreview(file.url, 300);
-    log('Web S3 presigned URL generated (expires in 5 min)');
-
-    // Cache the presigned URL in Redis
-    if (redisClient) {
-      await redisClient.set(cacheKey, JSON.stringify({ redirectUrl }), {
-        ex: PRESIGNED_URL_CACHE_TTL,
-      });
-      log('Cached presigned URL for file: %s (TTL: %ds)', id, PRESIGNED_URL_CACHE_TTL);
-    }
+    const isDownload = new URL(req.url).searchParams.get('download') === '1';
+    const redirectUrl = isDownload
+      ? await fileService.createDownloadUrl(file.url, file.name)
+      : await fileService.createCachedPreSignedUrlForPreview(file.url);
+    log('Web S3 presigned URL generated (%s)', isDownload ? 'download' : 'preview');
 
     // Return 302 redirect
     return Response.redirect(redirectUrl, 302);

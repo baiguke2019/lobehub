@@ -1,30 +1,28 @@
-import { ModelTag } from '@lobehub/icons';
 import { Center, Flexbox, Icon, Markdown, Text } from '@lobehub/ui';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
 import { ScrollText } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { agentChatConfigSelectors } from '@/store/agent/selectors';
+import { ModelTag } from '@/components/LobeIcons';
+import { chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { useAgentStore } from '@/store/agent/store';
+import { densityTokens } from '@/styles/density.stylex';
 
-import { dataSelectors, useConversationStore } from '../../store';
+import { contextSelectors, dataSelectors, useConversationStore } from '../../store';
 import HistoryDivider from './HistoryDivider';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  container: css`
-    padding-inline: 12px;
-    border-radius: 12px;
-  `,
-  content: css`
-    color: ${cssVar.colorTextDescription};
-  `,
-  line: css`
-    width: 3px;
-    height: 100%;
-    background: ${cssVar.colorBorder};
-  `,
-}));
+const styles = stylex.create({
+  container: { paddingInline: densityTokens['--lobe-density-content-gap'], borderRadius: '12px' },
+  content: { color: cssVar.colorTextDescription },
+  line: {
+    width: '3px',
+    height: '100%',
+    backgroundColor: cssVar.colorBorder,
+    backgroundImage: 'none',
+  },
+});
 
 const History = memo(() => {
   const { t } = useTranslation('chat');
@@ -33,16 +31,17 @@ const History = memo(() => {
     return [history?.content, history?.model];
   });
 
+  const agentId = useConversationStore(contextSelectors.agentId);
   const enableCompressHistory = useAgentStore(
-    (s) => agentChatConfigSelectors.currentChatConfig(s).enableCompressHistory,
+    (s) => chatConfigByIdSelectors.getChatConfigById(agentId)(s).enableCompressHistory,
   );
 
   return (
     <Flexbox paddingInline={16} style={{ paddingBottom: 8 }}>
       <HistoryDivider enable />
       {enableCompressHistory && !!content && (
-        <Flexbox className={styles.container} gap={8}>
-          <Flexbox align={'flex-start'} gap={8} horizontal>
+        <Flexbox className={stylex.props(styles.container).className} gap={8}>
+          <Flexbox horizontal align={'flex-start'} gap={8}>
             <Center height={20} width={20}>
               <Icon icon={ScrollText} size={16} style={{ color: cssVar.colorTextDescription }} />
             </Center>
@@ -53,11 +52,11 @@ const History = memo(() => {
               </div>
             )}
           </Flexbox>
-          <Flexbox align={'flex-start'} gap={8} horizontal>
+          <Flexbox horizontal align={'flex-start'} gap={8}>
             <Flexbox align={'center'} padding={8} width={20}>
-              <div className={styles.line} />
+              <div {...stylex.props(styles.line)} />
             </Flexbox>
-            <Markdown className={styles.content} variant={'chat'}>
+            <Markdown className={stylex.props(styles.content).className} variant={'chat'}>
               {content}
             </Markdown>
           </Flexbox>

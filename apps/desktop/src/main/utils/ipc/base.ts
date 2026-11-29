@@ -1,6 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { ipcMain } from 'electron';
-import { AsyncLocalStorage } from 'node:async_hooks';
+
+import { toIpcErrorEnvelope } from '~common/ipcError';
+
+import { isTrustedIpcSender } from './sender';
 
 // Base context for IPC methods
 export interface IpcContext {
@@ -56,13 +61,24 @@ export class IpcHandler {
         sender: event.sender,
       };
 
+      if (!isTrustedIpcSender(event)) {
+        console.warn(
+          `Rejected IPC method ${channel} from untrusted frame: ${event.senderFrame?.url ?? '<gone>'}`,
+        );
+        return toIpcErrorEnvelope(new Error(`IPC method ${channel} rejected: untrusted sender`));
+      }
+
       return ipcContextStorage.run(context, async () => {
         try {
           const typedArgs = args as TArgs;
           return await handler(...typedArgs);
         } catch (error) {
           console.error(`Error in IPC method ${channel}:`, error);
-          throw error;
+          // Return a clone-safe envelope rather than throwing: Electron rebuilds
+          // a thrown handler error from its string form, dropping `cause` and
+          // other structured fields. The preload `invoke` wrapper rebuilds a
+          // real Error from the envelope and re-throws it. See `~common/ipcError`.
+          return toIpcErrorEnvelope(error);
         }
       });
     });

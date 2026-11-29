@@ -20,12 +20,21 @@ export type {
   CompressedGroupNode,
   ContextNode,
   MessageNode,
-  TasksNode,
   PinnedMessage,
+  SignalCallbacksNode,
+  TasksNode,
 } from './contextTree';
 
 // Flat Message List Types
 export type { FlatMessage, FlatMessageExtra, FlatMessageRole } from './flatMessageList';
 
 // Shared Types
-export type { HelperMaps, IdNode, Message, MessageGroupMetadata, ParseResult } from './shared';
+export type {
+  HelperMaps,
+  IdNode,
+  Message,
+  MessageGroupMetadata,
+  ParseOptions,
+  ParseResult,
+  ThreadScope,
+} from './shared';

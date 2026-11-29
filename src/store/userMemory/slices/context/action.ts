@@ -1,127 +1,136 @@
-import { uniqBy } from 'es-toolkit/compat';
-import { produce } from 'immer';
-import useSWR, { type SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
+import { type ContextMemorySimple, type UserMemoryItemSimple } from '@lobechat/types';
+import { type SWRResponse } from 'swr';
 
-import { userMemoryService } from '@/services/userMemory';
-import { memoryCRUDService } from '@/services/userMemory/index';
+import { type DisplayContextMemory } from '@/database/repositories/userMemory';
+import { userMemoryKeys } from '@/libs/swr/keys';
+import { memoryCRUDService, userMemoryService } from '@/services/userMemory';
+import { type StoreSetter } from '@/store/types';
 import { LayersEnum } from '@/types/userMemory';
 import { setNamespace } from '@/utils/storeDebug';
 
-import { type UserMemoryStore } from '../../store';
+import { type UserMemoryStore, useUserMemoryStore } from '../../store';
+import { type MemoryListPageResult, MemoryQueryList } from '../utils/memoryQueryList';
+import {
+  CONTEXT_LIST_PAGE_SIZE,
+  type ContextListData,
+  type ContextListParams,
+  contextListResource,
+} from './projection';
 
 const n = setNamespace('userMemory/context');
 
-export interface ContextQueryParams {
+export interface ContextQueryParams extends Partial<ContextListParams> {
   page?: number;
-  pageSize?: number;
-  q?: string;
-  sort?: 'capturedAt' | 'scoreImpact' | 'scoreUrgency';
 }
 
-export interface ContextAction {
-  deleteContext: (id: string) => Promise<void>;
-  loadMoreContexts: () => void;
-  resetContextsList: (params?: Omit<ContextQueryParams, 'page' | 'pageSize'>) => void;
-  useFetchContexts: (params: ContextQueryParams) => SWRResponse<any>;
-}
+/** Flat mirrors of one page set (`undefined` = the active query has no view yet). */
+const mirrorsOf = (data: ContextListData | undefined): Partial<UserMemoryStore> =>
+  data
+    ? {
+        contextListData: data,
+        contexts: data.items,
+        contextsHasMore: data.hasMore,
+        contextsInit: true,
+        contextsPage: data.currentPage + 1,
+        contextsTotal: data.total ?? data.items.length,
+      }
+    : {
+        contextListData: undefined,
+        contexts: [],
+        contextsHasMore: true,
+        contextsInit: false,
+        contextsPage: 1,
+        contextsTotal: 0,
+      };
 
-export const createContextSlice: StateCreator<
-  UserMemoryStore,
-  [['zustand/devtools', never]],
-  [],
-  ContextAction
-> = (set, get) => ({
-  deleteContext: async (id) => {
-    await memoryCRUDService.deleteContext(id);
-    // Reset list to refresh
-    get().resetContextsList({ q: get().contextsQuery, sort: get().contextsSort });
-  },
+/**
+ * Flatten a `queryMemories` row into the display shape the context list
+ * renders. The endpoint returns `{ memory, context }`; the row is merged in the
+ * same order the previous slice did, with `source` pinned to `null`.
+ */
+const toDisplayContext = (item: UserMemoryItemSimple): DisplayContextMemory => {
+  const { memory, context } = item as ContextMemorySimple;
+  return { ...memory, ...context, source: null } as unknown as DisplayContextMemory;
+};
 
-  loadMoreContexts: () => {
-    const { contextsPage, contextsTotal, contexts } = get();
-    if (contexts.length < (contextsTotal || 0)) {
-      set(
-        produce((draft) => {
-          draft.contextsPage = contextsPage + 1;
-        }),
-        false,
-        n('loadMoreContexts'),
-      );
-    }
-  },
+type Setter = StoreSetter<UserMemoryStore>;
+export const createContextSlice = (set: Setter, get: () => UserMemoryStore, _api?: unknown) =>
+  new ContextActionImpl(set, get, _api);
 
-  resetContextsList: (params) => {
-    set(
-      produce((draft) => {
-        draft.contexts = [];
-        draft.contextsPage = 1;
-        draft.contextsQuery = params?.q;
-        draft.contextsSearchLoading = true;
-        draft.contextsSort = params?.sort;
-      }),
-      false,
-      n('resetContextsList'),
-    );
-  },
+/**
+ * The user-memory context list: one `MemoryQueryList` (shared with the other
+ * offset-paged memory lists) behind the slice's long-standing action names.
+ */
+export class ContextActionImpl {
+  readonly #list: MemoryQueryList<ContextListParams, DisplayContextMemory, ContextListData>;
 
-  useFetchContexts: (params) => {
-    const swrKeyParts = ['useFetchContexts', params.page, params.pageSize, params.q, params.sort];
-    const swrKey = swrKeyParts
-      .filter((part) => part !== undefined && part !== null && part !== '')
-      .join('-');
-    const page = params.page ?? 1;
-
-    return useSWR(
-      swrKey,
-      async () => {
-        const result = await userMemoryService.queryMemories({
+  constructor(set: Setter, get: () => UserMemoryStore, _api?: unknown) {
+    void _api;
+    this.#list = new MemoryQueryList({
+      actionPrefix: n('contextList'),
+      activeKeyField: 'contextListKey',
+      entriesField: 'contextListEntries',
+      fetchPage: async (params, page) => {
+        const response = await userMemoryService.queryMemories({
           layer: LayersEnum.Context,
-          page: params.page,
+          page,
           pageSize: params.pageSize,
           q: params.q,
           sort: params.sort,
         });
-
-        return result;
+        return { items: response.items.map(toDisplayContext), total: response.total };
       },
-      {
-        onSuccess(data: any) {
-          set(
-            produce((draft) => {
-              draft.contextsSearchLoading = false;
+      get,
+      mirror: mirrorsOf,
+      queryFields: ({ q, sort }) => ({ contextsQuery: q || undefined, contextsSort: sort }),
+      replicaField: 'contextListReplica',
+      resource: contextListResource,
+      rootKey: userMemoryKeys.contexts.root,
+      set,
+      useStore: (selector) => useUserMemoryStore(selector),
+    });
+  }
 
-              // Set basic information
-              if (!draft.contextsInit) {
-                draft.contextsInit = true;
-                draft.contextsTotal = data.total;
-              }
+  /** Delete one context: optimistic, then the offset repair (see `OffsetListPager`). */
+  deleteContext = (id: string): Promise<void> =>
+    this.#list.delete(id, () => memoryCRUDService.deleteContext(id));
 
-              // Transform data structure
-              const transformedItems = data.items.map((item: any) => ({
-                ...item.memory,
-                ...item.context,
-                source: null,
-              }));
+  /** Purge for "delete all memories" (every query, memory + IndexedDB). */
+  internal_clearContextList = (user?: string): Promise<boolean> => this.#list.clear(user);
 
-              // Accumulate data logic
-              if (page === 1) {
-                // First page, set directly
-                draft.contexts = uniqBy(transformedItems, 'id');
-              } else {
-                // Subsequent pages, accumulate data
-                draft.contexts = uniqBy([...draft.contexts, ...transformedItems], 'id');
-              }
+  /** Confirmed edit of one context in every loaded and persisted query. */
+  internal_updateContextEntity = (
+    id: string,
+    fn: (item: DisplayContextMemory) => DisplayContextMemory,
+  ): void => {
+    this.#list.updateEntity(id, fn);
+  };
 
-              // Update hasMore
-              draft.contextsHasMore = data.items.length >= (params.pageSize || 20);
-            }),
-            false,
-            n('useFetchContexts/onSuccess'),
-          );
-        },
-        revalidateOnFocus: false,
-      },
-    );
-  },
-});
+  /** Append the next page of the query on screen. */
+  loadMoreContexts = (): void => {
+    void this.#list.loadMore();
+  };
+
+  /** Seed the persisted head page of a query before its route paints. */
+  preHydrateContexts = (query?: Omit<ContextQueryParams, 'page' | 'pageSize'>): Promise<boolean> =>
+    this.#list.preHydrate({ ...query, pageSize: CONTEXT_LIST_PAGE_SIZE, q: query?.q || undefined });
+
+  /** Point the list at another search / sort (no page set is dropped). */
+  resetContextsList = (params?: Omit<ContextQueryParams, 'page' | 'pageSize'>): void => {
+    this.#list.select({ ...params, q: params?.q || undefined });
+  };
+
+  /** Fetch orchestration for the context list page (see `MemoryQueryList.useFetch`). */
+  useFetchContexts = (
+    params: ContextQueryParams,
+  ): SWRResponse<MemoryListPageResult<DisplayContextMemory>> => {
+    const { page: _page, ...query } = params;
+    return this.#list.useFetch({
+      ...query,
+      pageSize: params.pageSize ?? CONTEXT_LIST_PAGE_SIZE,
+      q: params.q || undefined,
+    });
+  };
+}
+
+export type ContextAction = Pick<ContextActionImpl, keyof ContextActionImpl>;

@@ -1,5 +1,5 @@
-import type { GenericOAuthConfig } from 'better-auth/plugins';
-import type { SocialProviders } from 'better-auth/social-providers';
+import { type GenericOAuthConfig } from 'better-auth/plugins';
+import { type SocialProviders } from 'better-auth/social-providers';
 
 import { appEnv } from '@/envs/app';
 import { authEnv } from '@/envs/auth';
@@ -105,8 +105,7 @@ export const initBetterAuthSSOProviders = () => {
     const config = definition.build(env);
 
     if (config) {
-      // the generic oidc callback url is /api/auth/oauth2/callback/{providerId}
-      // different from builtin providers' /api/auth/callback/{providerId}
+      // Better Auth 1.7 uses the same callback path for built-in and generic providers.
       config.redirectURI = `${appEnv.APP_URL}/api/auth/callback/${definition.id}`;
       genericOAuthProviders.push(config);
     }
@@ -114,6 +113,6 @@ export const initBetterAuthSSOProviders = () => {
 
   return {
     genericOAuthProviders,
-    socialProviders: socialProviders,
+    socialProviders,
   };
 };

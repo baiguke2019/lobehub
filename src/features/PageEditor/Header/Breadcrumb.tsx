@@ -1,16 +1,16 @@
-import { Flexbox } from '@lobehub/ui';
-import { createStaticStyles, cx } from 'antd-style';
+import { createStaticStyles, cx, Flexbox } from '@lobehub/ui';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useFileStore } from '@/store/file';
 import { knowledgeBaseSelectors, useKnowledgeBaseStore } from '@/store/library';
+import { densityVars } from '@/styles/densityVars';
 
 import { usePageEditorStore } from '../store';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   breadcrumb: css`
-    font-size: 14px;
+    font-size: ${densityVars.fontSize};
     color: ${cssVar.colorTextSecondary};
   `,
   breadcrumbItem: css`
@@ -64,7 +64,7 @@ const Breadcrumb = memo(() => {
   const documentTitle = title || t('pageEditor.titlePlaceholder');
 
   return (
-    <Flexbox align={'center'} className={styles.breadcrumb} flex={1} gap={0} horizontal>
+    <Flexbox horizontal align={'center'} className={styles.breadcrumb} flex={1} gap={0}>
       {/* Knowledge Base (root) */}
       {knowledgeBaseId && (
         <>
@@ -77,7 +77,7 @@ const Breadcrumb = memo(() => {
 
       {/* Folder chain */}
       {folderChain.map((folder: FolderCrumb) => (
-        <Flexbox align={'center'} gap={0} horizontal key={folder.id}>
+        <Flexbox horizontal align={'center'} gap={0} key={folder.id}>
           <span className={styles.breadcrumbItem} style={{ cursor: 'default' }}>
             {folder.name}
           </span>

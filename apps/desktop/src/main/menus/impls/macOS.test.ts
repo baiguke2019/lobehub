@@ -1,4 +1,4 @@
-import { Menu, app, shell } from 'electron';
+import { app, Menu, shell } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { App } from '@/core/App';
@@ -8,11 +8,17 @@ import { MacOSMenu } from './macOS';
 
 // Mock Electron modules
 vi.mock('electron', () => ({
+  BrowserWindow: {
+    getFocusedWindow: vi.fn(() => null),
+  },
   Menu: {
     buildFromTemplate: vi.fn((template) => ({ template })),
     setApplicationMenu: vi.fn(),
   },
   app: {
+    dock: {
+      setMenu: vi.fn(),
+    },
     getAppPath: vi.fn(() => '/mock/app/path'),
     getName: vi.fn(() => 'LobeChat'),
     getPath: vi.fn((type: string) => {
@@ -28,6 +34,10 @@ vi.mock('electron', () => ({
   },
 }));
 
+vi.mock('@/utils/platform', () => ({
+  macOS: vi.fn(() => true),
+}));
+
 // Mock isDev
 vi.mock('@/const/env', () => ({
   isDev: false,
@@ -39,7 +49,7 @@ const createMockApp = () => {
     let translation = menuTranslations[key as keyof typeof menuTranslations] || key;
     if (params && typeof translation === 'string') {
       Object.keys(params).forEach((paramKey) => {
-        translation = translation.replace(
+        translation = translation.replaceAll(
           new RegExp(`{{${paramKey}}}`, 'g'),
           params[paramKey] as string,
         );
@@ -63,8 +73,13 @@ const createMockApp = () => {
         show: vi.fn(),
       })),
     },
+    screenCaptureManager: {
+      startSession: vi.fn(),
+    },
     updaterManager: {
       checkForUpdates: vi.fn(),
+      getUpdaterState: vi.fn(() => ({ stage: 'idle' })),
+      installNow: vi.fn(),
       simulateUpdateAvailable: vi.fn(),
       simulateDownloadProgress: vi.fn(),
       simulateUpdateDownloaded: vi.fn(),
@@ -73,7 +88,9 @@ const createMockApp = () => {
       rebuildAppMenu: vi.fn(),
     },
     storeManager: {
+      get: vi.fn(),
       openInEditor: vi.fn(),
+      set: vi.fn(),
     },
   } as unknown as App;
 };
@@ -94,6 +111,7 @@ describe('MacOSMenu', () => {
 
       expect(Menu.buildFromTemplate).toHaveBeenCalled();
       expect(Menu.setApplicationMenu).toHaveBeenCalled();
+      expect(app.dock.setMenu).toHaveBeenCalled();
       expect(menu).toBeDefined();
     });
 
@@ -154,6 +172,42 @@ describe('MacOSMenu', () => {
     });
   });
 
+  describe('image context menu', () => {
+    it.each(['default', 'chat'])('copies the right-clicked image itself in the %s menu', (type) => {
+      const imageData = {
+        mediaType: 'image' as const,
+        srcURL: 'https://example.com/a.png',
+        x: 12,
+        y: 34,
+      };
+      macOSMenu.buildContextMenu(type, imageData);
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const copyImage = template.find((item: any) => item.label === 'Copy Image');
+      expect(copyImage).toBeDefined();
+
+      const copyImageAt = vi.fn();
+      const win = { isDestroyed: () => false, webContents: { copyImageAt } };
+      copyImage.click({}, win);
+
+      expect(copyImageAt).toHaveBeenCalledWith(12, 34);
+    });
+
+    it('disables Copy Image when the image has no decoded contents', () => {
+      macOSMenu.buildContextMenu('default', {
+        hasImageContents: false,
+        mediaType: 'image',
+        srcURL: 'https://example.com/broken.png',
+        x: 12,
+        y: 34,
+      });
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const copyImage = template.find((item: any) => item.label === 'Copy Image');
+      expect(copyImage.enabled).toBe(false);
+    });
+  });
+
   describe('buildTrayMenu', () => {
     it('should build tray menu', () => {
       const menu = macOSMenu.buildTrayMenu();
@@ -162,13 +216,40 @@ describe('MacOSMenu', () => {
       expect(menu).toBeDefined();
     });
 
-    it('should include show and quit items in tray menu', () => {
+    it('should include open and quit items in tray menu', () => {
       macOSMenu.buildTrayMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       expect(template.length).toBeGreaterThan(0);
-      expect(template.some((item: any) => item.label?.includes('Show'))).toBe(true);
+      expect(template.some((item: any) => item.label?.includes('Open'))).toBe(true);
+      expect(template.some((item: any) => item.label === 'Settings')).toBe(true);
       expect(template.some((item: any) => item.label === 'Quit')).toBe(true);
+    });
+
+    it('should include the mini toolbar action in the dock menu', () => {
+      macOSMenu.buildAndSetAppMenu();
+
+      const dockMenu = (app.dock.setMenu as any).mock.calls[0][0];
+      expect(dockMenu.template.some((item: any) => item.label === 'Quick Composer')).toBe(true);
+    });
+
+    it('should rebuild the dock menu with active topics and leave out system-provided items', () => {
+      macOSMenu.updateDockMenu({
+        activeTopics: [
+          { status: 'running', subtitle: 'Researcher', title: 'Refactor auth', url: '/agent/a/t1' },
+        ],
+        agents: [{ id: 'a', title: 'Researcher', url: '/agent/a' }],
+        pinned: [],
+        recent: [],
+      });
+
+      const labels = (app.dock.setMenu as any).mock.calls[0][0].template.map(
+        (item: any) => item.label,
+      );
+      expect(labels.slice(0, 2)).toEqual(['Running', 'Refactor auth']);
+      expect(labels).not.toContain('Recent Agents');
+      expect(labels).not.toContain('Quit');
+      expect(labels).not.toContain('Settings');
     });
   });
 
@@ -212,6 +293,41 @@ describe('MacOSMenu', () => {
       expect(preferencesItem).toBeDefined();
       await preferencesItem.click();
       expect(mockApp.browserManager.getMainWindow).toHaveBeenCalled();
+      const mainWindow = (mockApp.browserManager.getMainWindow as any).mock.results[0].value;
+      expect(mainWindow.show).toHaveBeenCalled();
+      expect(mainWindow.broadcast).toHaveBeenCalledWith('createNewTab', { path: '/settings' });
+    });
+
+    it('should place New Window after New Tab in the File menu', () => {
+      macOSMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const labels = fileMenu.submenu.map((item: any) => item.label);
+      const newWindowItem = fileMenu.submenu.find((item: any) => item.label === 'New Window');
+
+      expect(labels.indexOf('New Window')).toBe(labels.indexOf('New Tab') + 1);
+      expect(newWindowItem.accelerator).toBe('Shift+Command+N');
+
+      newWindowItem.click(undefined, null);
+      const mainWindow = (mockApp.browserManager.getMainWindow as any).mock.results.at(-1).value;
+      expect(mainWindow.broadcast).toHaveBeenCalledWith('openNewWindow');
+    });
+
+    it('reopens the last closed tab from File > Reopen Closed Tab (Shift+Command+T)', () => {
+      macOSMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const reopenItem = fileMenu.submenu.find(
+        (item: any) => item.accelerator === 'Shift+Command+T',
+      );
+
+      expect(reopenItem).toBeDefined();
+      reopenItem.click(undefined, null);
+      const mainWindow = (mockApp.browserManager.getMainWindow as any).mock.results.at(-1).value;
+      expect(mainWindow.show).toHaveBeenCalled();
+      expect(mainWindow.broadcast).toHaveBeenCalledWith('reopenClosedTab');
     });
 
     it('should handle visit website click', async () => {
@@ -235,7 +351,7 @@ describe('MacOSMenu', () => {
 
       expect(githubItem).toBeDefined();
       await githubItem.click();
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/lobehub/lobe-chat');
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/lobehub/lobehub');
     });
 
     it('should handle open logs directory click', () => {
@@ -251,11 +367,11 @@ describe('MacOSMenu', () => {
       expect(shell.openPath).toHaveBeenCalledWith('/path/to/logs');
     });
 
-    it('should handle tray show click', () => {
+    it('should handle tray open click', () => {
       macOSMenu.buildTrayMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
-      const showItem = template.find((item: any) => item.label?.includes('Show'));
+      const showItem = template.find((item: any) => item.label?.includes('Open'));
 
       expect(showItem).toBeDefined();
       showItem.click();
@@ -274,24 +390,37 @@ describe('MacOSMenu', () => {
       expect(preferencesItem.accelerator).toBe('Command+,');
     });
 
-    it('should set correct accelerator for quit', () => {
+    it('should not show a fixed accelerator for Quick Composer', () => {
+      macOSMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const quickComposerItem = fileMenu.submenu.find(
+        (item: any) => item.label === 'Quick Composer',
+      );
+
+      expect(quickComposerItem).toBeDefined();
+      expect(quickComposerItem.accelerator).toBeUndefined();
+    });
+
+    it('should use role for quit (accelerator handled by Electron)', () => {
       macOSMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const appMenu = template[0];
       const quitItem = appMenu.submenu.find((item: any) => item.label === 'Quit');
 
-      expect(quitItem.accelerator).toBe('Command+Q');
+      expect(quitItem.role).toBe('quit');
     });
 
-    it('should set correct accelerator for copy in edit menu', () => {
+    it('should use role for copy in edit menu (accelerator handled by Electron)', () => {
       macOSMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const editMenu = template.find((item: any) => item.label === 'Edit');
       const copyItem = editMenu.submenu.find((item: any) => item.label === 'Copy');
 
-      expect(copyItem.accelerator).toBe('Command+C');
+      expect(copyItem.role).toBe('copy');
     });
 
     it('should set correct accelerators for history navigation', () => {

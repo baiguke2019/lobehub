@@ -1,13 +1,14 @@
 'use client';
 
 import { type IEditor, type SlashOptions } from '@lobehub/editor';
-import { type ChatInputActionsProps } from '@lobehub/editor/react';
-import { Editor } from '@lobehub/editor/react';
-import { type CSSProperties, memo } from 'react';
+import type { ChatInputActionsProps, Editor, EditorProps } from '@lobehub/editor/react';
+import { type CSSProperties, type ReactNode } from 'react';
+import { memo } from 'react';
+
+import SafeBoundary from '@/components/ErrorBoundary';
 
 import DocumentIdMode from './DocumentIdMode';
 import EditorDataMode from './EditorDataMode';
-import { EditorErrorBoundary } from './ErrorBoundary';
 import InternalEditor from './InternalEditor';
 
 /**
@@ -16,7 +17,32 @@ import InternalEditor from './InternalEditor';
  */
 type EditorPlugins = Parameters<typeof Editor>[0]['plugins'];
 
+interface UnsavedChangesGuardOptions {
+  /**
+   * Whether to enable unsaved-changes guard for route navigation and browser unload.
+   * Defaults to false.
+   */
+  enabled?: boolean;
+
+  /**
+   * Custom message shown in leave confirmation.
+   */
+  message?: string;
+
+  /**
+   * Custom title shown in leave confirmation.
+   */
+  title?: string;
+}
+
 export interface EditorCanvasProps {
+  /**
+   * Allow block plugins to render outside the editor's normal text column.
+   * Keep disabled for compact editor surfaces; PageEditor enables it for wide
+   * table scroll areas and their resize controls.
+   */
+  allowContentBleed?: boolean;
+
   /**
    * Whether to enable auto-save in DocumentStore. Defaults to true.
    * Only applies when documentId is provided.
@@ -24,10 +50,49 @@ export interface EditorCanvasProps {
   autoSave?: boolean;
 
   /**
+   * Keep the caret out of Lexical's root node around block images by pushing
+   * an empty paragraph next to the image (otherwise a horizontal root-level
+   * caret shows above / below it), and let a click in an image's row or
+   * typing with the image selected continue on the line after it. Off by
+   * default; comment editors and the create-task modal opt in.
+   */
+  blockImageCaretGuard?: boolean;
+
+  /**
+   * Class name applied to the editor wrapper, e.g. to restyle inline chips.
+   */
+  className?: string;
+
+  /**
+   * The body comes from a live collaboration room instead of the fetched row
+   * (documentId mode only).
+   */
+  collab?: boolean;
+
+  /**
+   * Reload an already-mounted editor when an authoritative external content
+   * revision changes. Keep this stable for local autosave echoes and unchanged
+   * refetches so unsaved input is never replaced by prop identity churn.
+   */
+  contentRevision?: number;
+
+  /** Styles applied to the editable content instead of the outer data-mode wrapper. */
+  contentStyle?: CSSProperties;
+
+  disabled?: boolean;
+
+  /**
    * Document ID to load from server.
    * When provided, component will use useSWR to fetch document data.
    */
   documentId?: string;
+
+  /**
+   * Whether the editor accepts input. Defaults to true. Set false to render
+   * the content read-only (still preserves Lexical-node attributes like image
+   * width/height, which a plain markdown renderer would drop).
+   */
+  editable?: boolean;
 
   /**
    * Editor data to render directly (skip fetch).
@@ -37,6 +102,13 @@ export interface EditorCanvasProps {
     content?: string;
     editorData?: unknown;
   };
+
+  /**
+   * Convert `$...$` input and Markdown inline-math tokens into formula nodes.
+   * Defaults to true. PageEditor disables this because business documents use
+   * dollar signs far more often than inline formulas.
+   */
+  enableInlineMath?: boolean;
 
   /**
    * Entity ID (e.g., agentId, groupId) to track which entity is being edited.
@@ -56,6 +128,12 @@ export interface EditorCanvasProps {
    */
   floatingToolbar?: boolean;
 
+  /** Resolve the portal host used by slash and mention menus. */
+  getPopupContainer?: EditorProps['getPopupContainer'];
+
+  /** Structured @mention configuration forwarded to the editor. */
+  mentionOption?: EditorProps['mentionOption'];
+
   /**
    * Content change handler
    */
@@ -67,6 +145,18 @@ export interface EditorCanvasProps {
   onInit?: (editor: IEditor) => void;
 
   /**
+   * Press-enter handler. Return true to claim the event (suppresses newline).
+   * Forwarded to the underlying Editor.
+   */
+  onPressEnter?: (props: { editor: IEditor; event: KeyboardEvent }) => boolean | void;
+
+  /**
+   * Shown in place of the editor while the body is not in it yet (a room still
+   * syncing); the editor stays mounted behind it (documentId mode only).
+   */
+  pendingBody?: ReactNode;
+
+  /**
    * Placeholder text for empty editor
    */
   placeholder?: string;
@@ -76,6 +166,15 @@ export interface EditorCanvasProps {
    * Use this when you need complete control over plugins.
    */
   plugins?: EditorPlugins;
+
+  /**
+   * Selection actions that stay available while the editor is NOT editable
+   * (locked or view-only page). They render in a floating toolbar of their
+   * own with no formatting controls, so a reader can still act on a selection
+   * — comment on it, ask about it — without being offered edits that would
+   * never save. Ignored while editable; use `toolbarExtraItems` there.
+   */
+  readonlySelectionItems?: ChatInputActionsProps['items'];
 
   /**
    * Slash menu items
@@ -96,6 +195,17 @@ export interface EditorCanvasProps {
    * Extra items to add to the floating toolbar (e.g., "Ask Copilot" button)
    */
   toolbarExtraItems?: ChatInputActionsProps['items'];
+
+  /**
+   * Topic ID for notebook documents.
+   * Used to preserve active topic document context after leaving the page route.
+   */
+  topicId?: string | null;
+
+  /**
+   * Unsaved changes guard for documentId mode.
+   */
+  unsavedChangesGuard?: UnsavedChangesGuardOptions;
 }
 
 export interface EditorCanvasWithEditorProps extends EditorCanvasProps {
@@ -121,22 +231,22 @@ export interface EditorCanvasWithEditorProps extends EditorCanvasProps {
  * - AutoSave hint display (documentId mode)
  */
 export const EditorCanvas = memo<EditorCanvasWithEditorProps>(
-  ({ editor, documentId, editorData, entityId, ...props }) => {
+  ({ editor, documentId, editorData, entityId, collab, ...props }) => {
     // documentId mode - fetch and render with loading/error states
     if (documentId) {
       return (
-        <EditorErrorBoundary>
-          <DocumentIdMode documentId={documentId} editor={editor} {...props} />
-        </EditorErrorBoundary>
+        <SafeBoundary alertTitle="Editor Error" variant="alert">
+          <DocumentIdMode collab={collab} documentId={documentId} editor={editor} {...props} />
+        </SafeBoundary>
       );
     }
 
     // editorData mode - render with provided data
     if (editorData) {
       return (
-        <EditorErrorBoundary>
+        <SafeBoundary alertTitle="Editor Error" variant="alert">
           <EditorDataMode editor={editor} editorData={editorData} entityId={entityId} {...props} />
-        </EditorErrorBoundary>
+        </SafeBoundary>
       );
     }
 
@@ -144,9 +254,9 @@ export const EditorCanvas = memo<EditorCanvasWithEditorProps>(
     if (!editor) return null;
 
     return (
-      <EditorErrorBoundary>
+      <SafeBoundary alertTitle="Editor Error" variant="alert">
         <InternalEditor editor={editor} {...props} />
-      </EditorErrorBoundary>
+      </SafeBoundary>
     );
   },
 );

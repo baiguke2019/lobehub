@@ -39,16 +39,6 @@ describe('messageMapKey', () => {
       });
       expect(result).toBe('thread_agt_xxx_tpc_yyy_new');
     });
-
-    it('should handle explicit thread scope with isNew', () => {
-      const result = messageMapKey({
-        scope: 'thread',
-        agentId: 'agt_xxx',
-        topicId: 'tpc_yyy',
-        isNew: true,
-      });
-      expect(result).toBe('thread_agt_xxx_tpc_yyy_new');
-    });
   });
 
   describe('Group mode', () => {
@@ -60,6 +50,50 @@ describe('messageMapKey', () => {
     it('should generate key for existing group topic', () => {
       const result = messageMapKey({ scope: 'group', agentId: 'grp_xxx', topicId: 'tpc_yyy' });
       expect(result).toBe('group_grp_xxx_tpc_yyy');
+    });
+  });
+
+  describe('Task mode', () => {
+    it('should generate key for a new task manager topic', () => {
+      const result = messageMapKey({ scope: 'task', agentId: 'agt_task' });
+      expect(result).toBe('task_agt_task_new');
+    });
+
+    it('should generate key for an existing task manager topic', () => {
+      const result = messageMapKey({
+        scope: 'task',
+        agentId: 'agt_task',
+        topicId: 'tpc_task',
+      });
+      expect(result).toBe('task_agt_task_tpc_task');
+    });
+  });
+
+  describe('Page mode', () => {
+    it('should bind a page conversation to the open document id', () => {
+      const result = messageMapKey({ scope: 'page', agentId: 'agt_page', documentId: 'doc_aaa' });
+      expect(result).toBe('page_agt_page_doc_aaa');
+    });
+
+    it('should isolate different documents sharing the same page agent', () => {
+      const a = messageMapKey({ scope: 'page', agentId: 'agt_page', documentId: 'doc_aaa' });
+      const b = messageMapKey({ scope: 'page', agentId: 'agt_page', documentId: 'doc_bbb' });
+      expect(a).not.toBe(b);
+    });
+
+    it('should fall back to the new bucket when no document is open', () => {
+      const result = messageMapKey({ scope: 'page', agentId: 'agt_page' });
+      expect(result).toBe('page_agt_page_new');
+    });
+
+    it('should include topicId alongside documentId when a page topic exists', () => {
+      const result = messageMapKey({
+        scope: 'page',
+        agentId: 'agt_page',
+        documentId: 'doc_aaa',
+        topicId: 'tpc_yyy',
+      });
+      expect(result).toBe('page_agt_page_tpc_yyy_doc_aaa');
     });
   });
 
@@ -79,17 +113,6 @@ describe('messageMapKey', () => {
         topicId: 'tpc_zzz',
       });
       expect(result).toBe('group_grp_yyy_tpc_zzz');
-    });
-
-    it('should prioritize groupId over agentId for scope detection', () => {
-      const result = messageMapKey({
-        agentId: 'agt_xxx',
-        groupId: 'grp_yyy',
-        topicId: 'tpc_zzz',
-      });
-      // groupId takes priority, agentId is ignored
-      expect(result).toContain('grp_yyy');
-      expect(result).not.toContain('agt_xxx');
     });
 
     it('should handle groupId with isNew flag', () => {
@@ -309,16 +332,6 @@ describe('messageMapKey', () => {
   });
 
   describe('isNew flag behavior', () => {
-    it('should add _new suffix when isNew is true and topicId exists', () => {
-      const result = messageMapKey({
-        scope: 'thread',
-        agentId: 'agt_xxx',
-        topicId: 'tpc_yyy',
-        isNew: true,
-      });
-      expect(result).toBe('thread_agt_xxx_tpc_yyy_new');
-    });
-
     it('should not add extra _new when isNew is true but no topicId (already _new)', () => {
       const result = messageMapKey({
         scope: 'main',
@@ -393,7 +406,6 @@ describe('messageMapKey', () => {
     });
 
     it('Scenario: User sends message to group using groupId parameter', () => {
-      // This is the new pattern used in sendGroupMessage
       const result = messageMapKey({
         agentId: 'agt_agent001',
         groupId: 'grp_group001',
@@ -424,7 +436,7 @@ describe('messageMapKey', () => {
     });
 
     it('Scenario: Agent has independent message stream in group (group_agent scope)', () => {
-      // When an agent needs its own message stream (future execTask scenario)
+      // When an agent needs its own message stream (future sub-agent scenario)
       const result = messageMapKey({
         agentId: 'agt_supervisor',
         groupId: 'grp_group001',

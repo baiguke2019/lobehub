@@ -1,90 +1,38 @@
 import { type UIChatMessage } from '@lobechat/types';
-import { Flexbox, Modal, Segmented, Tabs } from '@lobehub/ui';
-import { memo, useId, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { createModal } from '@lobehub/ui';
+import { t } from 'i18next';
+import { lazy, Suspense } from 'react';
 
-import SharePdf from '@/features/ShareModal/SharePdf';
-import { useIsMobile } from '@/hooks/useIsMobile';
+import SafeBoundary from '@/components/ErrorBoundary';
+import ContentLoading from '@/components/Loading/ContentLoading';
+import { isChunkLoadError, notifyChunkError } from '@/utils/chunkError';
 
-import ShareImage from './ShareImage';
-import ShareText from './ShareText';
+import type { createStore } from '../../store';
 
-enum Tab {
-  PDF = 'pdf',
-  Screenshot = 'screenshot',
-  Text = 'text',
-}
+// The modal renders a message as an image, text and PDF, so the screenshot
+// library and pdf.js come with it. Every surface that lists messages reaches
+// this entry through its action bar; the modal opens on click and its content
+// loads inside it.
+const ShareMessageModal = lazy(() => import('./Content'));
 
-export interface ShareModalProps {
-  message: UIChatMessage;
-  onCancel: () => void;
-  open: boolean;
-}
+const handleContentError = (error: unknown) => {
+  if (isChunkLoadError(error)) notifyChunkError(error);
+};
 
-const ShareModal = memo<ShareModalProps>(({ onCancel, open, message }) => {
-  const [tab, setTab] = useState<Tab>(Tab.Screenshot);
-  const { t } = useTranslation('chat');
-  const uniqueId = useId();
-  const isMobile = useIsMobile();
-
-  const tabItems = useMemo(() => {
-    const items = [
-      {
-        children: <ShareImage message={message} mobile={isMobile} uniqueId={uniqueId} />,
-        key: Tab.Screenshot,
-        label: t('shareModal.screenshot'),
-      },
-      {
-        children: <ShareText item={message} />,
-        key: Tab.Text,
-        label: t('shareModal.text'),
-      },
-      {
-        children: <SharePdf message={message} />,
-        key: Tab.PDF,
-        label: t('shareModal.pdf'),
-      },
-    ];
-
-    return items;
-  }, [isMobile, message, uniqueId, t]);
-
-  return (
-    <Modal
-      allowFullscreen
-      centered={false}
-      destroyOnHidden={true}
-      footer={null}
-      onCancel={onCancel}
-      open={open}
-      title={t('share', { ns: 'common' })}
-      width={1440}
-    >
-      <Flexbox gap={isMobile ? 8 : 24}>
-        <Segmented
-          block
-          onChange={(value) => setTab(value as Tab)}
-          options={tabItems.map((item) => {
-            return {
-              label: item?.label,
-              value: item?.key,
-            };
-          })}
-          style={{ width: '100%' }}
-          value={tab}
-          variant={'filled'}
-        />
-        <Tabs
-          activeKey={tab}
-          indicator={{ align: 'center', size: (origin) => origin - 20 }}
-          items={tabItems}
-          onChange={(key) => setTab(key as Tab)}
-          // eslint-disable-next-line react/jsx-no-useless-fragment
-          renderTabBar={() => <></>}
-        />
-      </Flexbox>
-    </Modal>
-  );
-});
-
-export default ShareModal;
+export const openShareMessageModal = (
+  message: UIChatMessage,
+  createConversationStore: () => ReturnType<typeof createStore>,
+) =>
+  createModal({
+    content: (
+      <SafeBoundary variant="alert" onError={handleContentError}>
+        <Suspense fallback={<ContentLoading />}>
+          <ShareMessageModal createConversationStore={createConversationStore} message={message} />
+        </Suspense>
+      </SafeBoundary>
+    ),
+    footer: null,
+    maskClosable: true,
+    title: t('share', { ns: 'common' }),
+    width: 'min(95vw, 1440px)',
+  });

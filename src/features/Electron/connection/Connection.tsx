@@ -1,10 +1,8 @@
-import { Center, Flexbox } from '@lobehub/ui';
-import { Drawer } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { Center, cssVar, Drawer, Flexbox } from '@lobehub/ui';
 import { Suspense, useCallback } from 'react';
 
-import LoginStep from '@/app/[variants]/(desktop)/desktop-onboarding/features/LoginStep';
 import { BrandTextLoading } from '@/components/Loading';
+import LoginStep from '@/features/DesktopOnboarding/steps/LoginStep';
 import { useElectronStore } from '@/store/electron';
 import { isMacOS } from '@/utils/platform';
 
@@ -12,19 +10,8 @@ import RemoteStatus from './RemoteStatus';
 
 const isMac = isMacOS();
 
-const styles = createStaticStyles(({ css }) => {
-  return {
-    modal: css`
-      .ant-drawer-close {
-        position: absolute;
-        inset-block-start: ${isMac ? '12px' : '46px'};
-        inset-inline-end: 6px;
-      }
-    `,
-  };
-});
-
-const Connection = () => {
+/** `statusHidden` drops only the title bar icon; the drawer still opens from elsewhere. */
+const Connection = ({ statusHidden }: { statusHidden?: boolean }) => {
   const [isOpen, setConnectionDrawerOpen] = useElectronStore((s) => [
     s.isConnectionDrawerOpen,
     s.setConnectionDrawerOpen,
@@ -37,20 +24,25 @@ const Connection = () => {
   return (
     <>
       <RemoteStatus
+        hidden={statusHidden}
         onClick={() => {
           setConnectionDrawerOpen(true);
         }}
       />
       <Drawer
-        classNames={{ header: styles.modal }}
-        onClose={handleClose}
+        noHeader
+        height={'100vh'}
         open={isOpen}
         placement={'top'}
-        size={'100vh'}
         style={{
           background: cssVar.colorBgLayout,
         }}
-        styles={{ body: { padding: 0 }, header: { padding: 0 } }}
+        styles={{
+          bodyContent: { padding: 0 },
+          // Clears the Electron title bar, which only overlaps the drawer off macOS.
+          extra: { insetBlockStart: isMac ? 12 : 46, insetInlineEnd: 6 },
+        }}
+        onClose={handleClose}
       >
         <Suspense
           fallback={
@@ -61,7 +53,7 @@ const Connection = () => {
         >
           <Center style={{ height: '100%', overflow: 'auto', padding: 24 }}>
             <Flexbox style={{ maxWidth: 560, width: '100%' }}>
-              <LoginStep onBack={handleClose} onNext={handleClose} />
+              <LoginStep mode={'status'} onBack={handleClose} onNext={handleClose} />
             </Flexbox>
           </Center>
         </Suspense>

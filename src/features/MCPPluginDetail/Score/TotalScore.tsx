@@ -1,12 +1,13 @@
-import { Block, Center, Flexbox, Popover } from '@lobehub/ui';
-import { Progress } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { Block, Center, createStaticStyles, cssVar, Flexbox, Popover, Progress } from '@lobehub/ui';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { type ScoreResult, sortItemsByPriority } from '../../MCP/calculateScore';
+import { densityVars } from '@/styles/densityVars';
 
-// 使用 cssVar 的 getGradeColor 版本
+import { type ScoreResult } from '../../MCP/calculateScore';
+import { sortItemsByPriority } from '../../MCP/calculateScore';
+
+// Version of getGradeColor using cssVar
 const getGradeColor = (grade: string): string => {
   switch (grade) {
     case 'a': {
@@ -38,7 +39,7 @@ const styles = createStaticStyles(({ css }) => ({
   `,
   description: css`
     margin-block-start: 8px;
-    font-size: 14px;
+    font-size: ${densityVars.fontSize};
     color: ${cssVar.colorTextSecondary};
   `,
   gradeBadge: css`
@@ -49,19 +50,19 @@ const styles = createStaticStyles(({ css }) => ({
     border: 2px solid;
     border-radius: 50%;
 
-    font-size: 16px;
+    font-size: ${densityVars.pageTitleFontSize};
     font-weight: bold;
   `,
   gradeInfo: css`
     display: flex;
-    gap: 12px;
+    gap: ${densityVars.contentGap};
     align-items: center;
     margin-block-start: 12px;
   `,
   itemList: css`
     margin-block: 8px;
     margin-inline: 0;
-    padding-inline-start: 16px;
+    padding-inline-start: ${densityVars.cardPadding};
 
     li {
       margin-block: 4px;
@@ -70,7 +71,7 @@ const styles = createStaticStyles(({ css }) => ({
   `,
   legend: css`
     display: flex;
-    gap: 16px;
+    gap: ${densityVars.sectionGap};
     margin-block-start: 8px;
     font-size: 12px;
   `,
@@ -93,7 +94,7 @@ const styles = createStaticStyles(({ css }) => ({
     padding-block-start: 8px;
     border-block-start: 1px solid ${cssVar.colorBorderSecondary};
 
-    font-size: 14px;
+    font-size: ${densityVars.fontSize};
     font-weight: 600;
     color: ${cssVar.colorText};
 
@@ -126,15 +127,15 @@ const TotalScore = memo<TotalScoreProps>(({ scoreResult, scoreItems = [], isVali
 
   const { totalScore, maxScore, percentage, grade } = scoreResult;
 
-  // 使用主题颜色的段级颜色配置
+  // Segment-level color configuration using theme colors
   const SEGMENT_COLORS = {
-    // 绿色 (80-100%)
+    // Green (80-100%)
     A_COLOR: cssVar.colorSuccess,
 
-    // 黄色 (60-85%)
+    // Yellow (60-85%)
     B_COLOR: cssVar.colorWarning,
 
-    // 红色 (0-60%)
+    // Red (0-60%)
     F_COLOR: cssVar.colorError,
   };
 
@@ -144,11 +145,11 @@ const TotalScore = memo<TotalScoreProps>(({ scoreResult, scoreItems = [], isVali
   const completedOptional = allItems.filter((item) => !item.required && item.check);
   const incompleteOptional = allItems.filter((item) => !item.required && !item.check);
 
-  // 计算必需项个数
+  // Count the number of required items
   const totalRequiredItems = completedRequired.length + incompleteRequired.length;
   const completedRequiredItems = completedRequired.length;
 
-  // 生成 tooltip 内容
+  // Generate tooltip content
   const renderTooltipContent = () => (
     <div className={styles.tooltipContent}>
       <div style={{ fontSize: '14px', marginBottom: '12px' }}>
@@ -226,7 +227,7 @@ const TotalScore = memo<TotalScoreProps>(({ scoreResult, scoreItems = [], isVali
 
   return (
     <Block gap={12} padding={16} variant={'outlined'}>
-      <Flexbox align="flex-start" horizontal justify="space-between">
+      <Flexbox horizontal align="flex-start" justify="space-between">
         <Flexbox>
           <h2 style={{ fontWeight: 'bold', margin: 0 }}>
             {t(`mcp.details.scoreLevel.${grade}.fullTitle`)}
@@ -248,6 +249,8 @@ const TotalScore = memo<TotalScoreProps>(({ scoreResult, scoreItems = [], isVali
 
       <div className={styles.progressContainer}>
         <Popover
+          placement="bottom"
+          trigger={['hover', 'click']}
           content={
             <div>
               <div style={{ fontWeight: 'bold', marginBottom: 8 }}>
@@ -256,20 +259,12 @@ const TotalScore = memo<TotalScoreProps>(({ scoreResult, scoreItems = [], isVali
               {renderTooltipContent()}
             </div>
           }
-          placement="bottom"
-          trigger={['hover', 'click']}
         >
           <Progress
             percent={Math.round(percentage)}
             showInfo={false}
-            size={{
-              height: 8,
-            }}
-            strokeColor={{
-              '0%': SEGMENT_COLORS.F_COLOR,
-              '60%': SEGMENT_COLORS.B_COLOR,
-              '80%': SEGMENT_COLORS.A_COLOR,
-            }}
+            size={8}
+            strokeColor={getGradeColor(grade)}
           />
         </Popover>
 

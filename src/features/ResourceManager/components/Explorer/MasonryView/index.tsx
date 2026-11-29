@@ -1,128 +1,98 @@
 'use client';
 
-import { Center } from '@lobehub/ui';
+import { Center, cssVar } from '@lobehub/ui';
 import { VirtuosoMasonry } from '@virtuoso.dev/masonry';
-import { cssVar } from 'antd-style';
-import { type UIEvent, memo, useCallback, useMemo, useState } from 'react';
+import { type UIEvent } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useResourceManagerStore } from '@/app/[variants]/(main)/resource/features/store';
-import { sortFileList } from '@/app/[variants]/(main)/resource/features/store/selectors';
+import { useResourceManagerStore } from '@/features/ResourceManager/store';
+import { sortFileList } from '@/features/ResourceManager/store/selectors';
 import { useFileStore } from '@/store/file';
-import { useFetchResources } from '@/store/file/slices/resource/hooks';
 import { type FileListItem } from '@/types/files';
+import type { ResourceQueryParams } from '@/types/resource';
 
-import { useMasonryColumnCount } from '../useMasonryColumnCount';
-import MasonryItemWrapper from './MasonryFileItem/MasonryItemWrapper';
+import { useExplorerSelectionActions } from '../hooks/useExplorerSelection';
+import { isQueryNavigation } from '../isQueryNavigation';
+import SourceFilter from '../ToolBar/SourceFilter';
+import { useContainerMasonryColumnCount } from '../useMasonryColumnCount';
+import MasonryItemWrapper from './MasonryItem/MasonryItemWrapper';
+import SelectionToolbar from './SelectionToolbar';
 import MasonryViewSkeleton from './Skeleton';
+import { useMasonryViewState } from './useMasonryViewState';
 
-const MasonryView = memo(function MasonryView() {
+interface MasonryViewProps {
+  isLoading?: boolean;
+  isValidating?: boolean;
+  queryParams: ResourceQueryParams;
+}
+
+const MasonryView = memo(function MasonryView({
+  isLoading,
+  isValidating,
+  queryParams,
+}: MasonryViewProps) {
   // Access all state from Resource Manager store
-  const [
-    libraryId,
-    category,
-    searchQuery,
-    selectedFileIds,
-    setSelectedFileIds,
-    storeIsMasonryReady,
-    sorter,
-    sortType,
-    storeIsTransitioning,
-  ] = useResourceManagerStore((s) => [
+  const [libraryId, viewMode, sorter, sortType] = useResourceManagerStore((s) => [
     s.libraryId,
-    s.category,
-    s.searchQuery,
-    s.selectedFileIds,
-    s.setSelectedFileIds,
-    s.isMasonryReady,
+    s.viewMode,
     s.sorter,
     s.sortType,
-    s.isTransitioning,
   ]);
 
-  const { t } = useTranslation('file');
-  const columnCount = useMasonryColumnCount();
+  const { t } = useTranslation(['components', 'file']);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const columnCount = useContainerMasonryColumnCount(container);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   // NEW: Read from resource store instead of fetching independently
   const resourceList = useFileStore((s) => s.resourceList);
+  const resourceTotal = useFileStore((s) => s.total);
 
-  const queryParams = useMemo(
-    () => ({
-      category: libraryId ? undefined : category,
-      libraryId,
-      parentId: null,
-      q: searchQuery ?? undefined,
-      showFilesInKnowledgeBase: false,
-      sortType,
-      sorter,
-    }),
-    [category, libraryId, searchQuery, sorter, sortType],
-  );
-
-  const { isLoading, isValidating } = useFetchResources(queryParams);
   const { queryParams: currentQueryParams, hasMore, loadMoreResources } = useFileStore();
 
-  const isNavigating = useMemo(() => {
-    if (!currentQueryParams || !queryParams) return false;
-
-    return (
-      currentQueryParams.libraryId !== queryParams.libraryId ||
-      currentQueryParams.parentId !== queryParams.parentId ||
-      currentQueryParams.category !== queryParams.category ||
-      currentQueryParams.q !== queryParams.q
-    );
-  }, [currentQueryParams, queryParams]);
+  const isNavigating = useMemo(
+    () => isQueryNavigation(currentQueryParams, queryParams),
+    [currentQueryParams, queryParams],
+  );
 
   // Map ResourceItem[] to FileListItem[] for compatibility
-  const rawData = resourceList?.map(
-    (item): FileListItem => ({
-      chunkCount: item.chunkCount ?? null,
-      chunkingError: item.chunkingError ?? null,
-      chunkingStatus: (item.chunkingStatus as any) ?? null,
-      content: item.content,
-      createdAt: item.createdAt,
-      editorData: item.editorData,
-      embeddingError: item.embeddingError ?? null,
-      embeddingStatus: (item.embeddingStatus as any) ?? null,
-      fileType: item.fileType,
-      finishEmbedding: item.finishEmbedding ?? false,
-      id: item.id,
-      metadata: item.metadata,
-      name: item.name,
-      parentId: item.parentId,
-      size: item.size,
-      slug: item.slug,
-      sourceType: item.sourceType,
-      updatedAt: item.updatedAt,
-      url: item.url ?? '',
-    }),
+  // Spread `item` first so file-backed fields (e.g. `fileId`) are preserved —
+  // chunk actions need `fileId` to resolve `docs_*` ids to `file_*` ids (#16267).
+  const rawData = useMemo(
+    () =>
+      resourceList?.map((item): FileListItem => ({
+        ...item,
+        chunkCount: item.chunkCount ?? null,
+        chunkingError: item.chunkingError ?? null,
+        chunkingStatus: (item.chunkingStatus as any) ?? null,
+        embeddingError: item.embeddingError ?? null,
+        embeddingStatus: (item.embeddingStatus as any) ?? null,
+        finishEmbedding: item.finishEmbedding ?? false,
+        url: item.url ?? '',
+      })) ?? [],
+    [resourceList],
   );
 
   // Sort data using current sort settings
-  const data = sortFileList(rawData, sorter, sortType) || [];
+  const data = useMemo(
+    () => sortFileList(rawData, sorter, sortType, { groupFolders: Boolean(libraryId) }) || [],
+    [libraryId, rawData, sorter, sortType],
+  );
 
   const dataLength = data.length;
   const effectiveIsLoading = isLoading ?? false;
   const effectiveIsNavigating = isNavigating ?? false;
   const effectiveIsValidating = isValidating ?? false;
-  const effectiveIsTransitioning = storeIsTransitioning ?? false;
-  const effectiveIsMasonryReady = storeIsMasonryReady;
-
-  const showSkeleton =
-    (effectiveIsLoading && dataLength === 0) ||
-    (effectiveIsNavigating && effectiveIsValidating) ||
-    effectiveIsTransitioning ||
-    !effectiveIsMasonryReady;
-
-  const masonryContext = useMemo(
-    () => ({
-      knowledgeBaseId: libraryId,
-      selectFileIds: selectedFileIds,
-      setSelectedFileIds,
-    }),
-    [libraryId, selectedFileIds, setSelectedFileIds],
-  );
+  const { isMasonryReady, showSkeleton } = useMasonryViewState({
+    dataLength,
+    isLoading: effectiveIsLoading,
+    isNavigating: effectiveIsNavigating,
+    isValidating: effectiveIsValidating,
+    viewMode,
+  });
+  const { isItemSelectable, selectAllState, selectedFileIds, toggleItemSelection } =
+    useExplorerSelectionActions(data);
 
   // Handle automatic load more when scrolling to bottom
   const handleLoadMore = useCallback(async () => {
@@ -134,7 +104,25 @@ const MasonryView = memo(function MasonryView() {
     } finally {
       setIsLoadingMore(false);
     }
-  }, [hasMore, loadMoreResources, isLoadingMore]);
+  }, [hasMore, isLoadingMore, loadMoreResources]);
+
+  const handleSelectionChange = useCallback(
+    (id: string, checked: boolean) => {
+      toggleItemSelection(id, checked);
+    },
+    [toggleItemSelection],
+  );
+
+  const masonryContext = useMemo(
+    () => ({
+      knowledgeBaseId: libraryId,
+      isItemSelectable,
+      onSelectedChange: handleSelectionChange,
+      selectAllState,
+      selectFileIds: selectedFileIds,
+    }),
+    [handleSelectionChange, isItemSelectable, libraryId, selectAllState, selectedFileIds],
+  );
 
   // Handle scroll event to detect when near bottom
   const handleScroll = useCallback(
@@ -156,16 +144,25 @@ const MasonryView = memo(function MasonryView() {
     <MasonryViewSkeleton columnCount={columnCount} />
   ) : (
     <div
-      onScroll={handleScroll}
       style={{
         flex: 1,
         height: '100%',
-        opacity: effectiveIsMasonryReady ? 1 : 0,
+        opacity: isMasonryReady ? 1 : 0,
         overflowY: 'auto',
         transition: 'opacity 0.2s ease-in-out',
       }}
+      onScroll={handleScroll}
     >
-      <div style={{ paddingBlockEnd: 24, paddingBlockStart: 12, paddingInline: 24 }}>
+      <div
+        ref={setContainer}
+        style={{ paddingBlockEnd: 24, paddingBlockStart: 12, paddingInline: 24 }}
+      >
+        <SelectionToolbar
+          data={data}
+          extra={<SourceFilter />}
+          hasMore={hasMore}
+          itemCount={resourceTotal || dataLength}
+        />
         <VirtuosoMasonry
           ItemContent={MasonryItemWrapper}
           columnCount={columnCount}

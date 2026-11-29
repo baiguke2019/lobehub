@@ -1,6 +1,12 @@
-import type { HumanInterventionConfig } from '@/types/index';
+import type { ExtendedHumanInterventionConfig } from '@/types/index';
 
 export interface LobeChatPluginApi {
+  /**
+   * Default execution timeout in milliseconds for this API.
+   * Falls back to the global default (120_000 ms) when omitted.
+   * The resolver reads this when the LLM does not supply `arguments.timeout`.
+   */
+  defaultTimeoutMs?: number;
   description: string;
   /**
    * Human intervention configuration
@@ -14,7 +20,7 @@ export interface LobeChatPluginApi {
    * - 'always' - always require intervention
    * - [{ match: { command: "git add:*" }, policy: "never" }, { policy: "always" }]
    */
-  humanIntervention?: HumanInterventionConfig;
+  humanIntervention?: ExtendedHumanInterventionConfig;
   name: string;
   parameters: Record<string, any>;
   url?: string;
@@ -22,6 +28,9 @@ export interface LobeChatPluginApi {
 
 export interface LobeToolManifest {
   api: LobeChatPluginApi[];
+  /** A connector row's tool set: its row and the base identifier it serves. */
+  connector?: { id: string; identifier: string };
+  connectorLinks?: { connectorId: string; param: string };
   identifier: string;
   meta: any;
   systemRole?: string;
@@ -68,6 +77,12 @@ export type FunctionCallChecker = (model: string, provider: string) => boolean;
 export interface GenerateToolsParams {
   /** Additional context information */
   context?: ToolsGenerationContext;
+  /**
+   * Tool IDs to exclude from the default tools list.
+   * These IDs will be filtered out from defaultToolIds before merging.
+   * Useful for manual skill mode where only discovery tools should be excluded.
+   */
+  excludeDefaultToolIds?: string[];
   /** Model name */
   model: string;
   /** Provider name */
@@ -150,4 +165,76 @@ export interface UniformTool {
    * The type of the tool. Currently, only `function` is supported.
    */
   type: 'function';
+}
+
+// ---- Tool Lifecycle Types ----
+
+export type ToolSource = 'builtin' | 'client' | 'mcp' | 'composio' | 'lobehubSkill';
+
+/**
+ * Where the tool is executed for a given invocation.
+ * Orthogonal to ToolSource (origin): executor describes dispatch target.
+ */
+export type ToolExecutor = 'client' | 'server';
+
+/**
+ * How a tool was activated at step level
+ */
+export type ActivationSource = 'active_tools' | 'mention' | 'device' | 'discovery';
+
+/**
+ * Operation-level tool set: determined at createOperation time, immutable during execution.
+ */
+export interface OperationToolSet {
+  /** Tool IDs that may be restored from historical explicit activations for this run. */
+  activatableToolIds?: string[];
+  /**
+   * Full manifests of tools the operation starts with narrowed or left out,
+   * keyed by identifier. An activation of one of these ids replaces whatever
+   * `manifestMap` holds for it. They are not offered in `<available_tools>`:
+   * the runtime activates them itself once the run comes to need them.
+   */
+  deferredManifestMap?: Record<string, LobeToolManifest>;
+  enabledToolIds: string[];
+  executorMap?: Record<string, ToolExecutor>;
+  manifestMap: Record<string, LobeToolManifest>;
+  sourceMap: Record<string, ToolSource>;
+  tools: UniformTool[];
+}
+
+/**
+ * Record of a tool activated at step level.
+ */
+export interface ActivatedStepTool {
+  activatedAtStep: number;
+  /** Absent for initially available tools and older persisted operations. */
+  afterToolCallId?: string;
+  id: string;
+  manifest?: LobeToolManifest;
+  source: ActivationSource;
+}
+
+/**
+ * Declarative delta describing tool changes for a single step.
+ * Built by `buildStepToolDelta`, consumed by `ToolResolver.resolve`.
+ */
+export interface StepToolDelta {
+  activatedTools: Array<{
+    id: string;
+    manifest?: LobeToolManifest;
+    source: ActivationSource;
+  }>;
+  deactivatedToolIds?: string[];
+}
+
+/**
+ * Final resolved tool set ready for LLM call.
+ */
+export interface ResolvedToolSet {
+  enabledToolIds: string[];
+  executorMap?: Record<string, ToolExecutor>;
+  manifestMap: Record<string, LobeToolManifest>;
+  promptManifestMap: Record<string, LobeToolManifest>;
+  sourceMap: Record<string, ToolSource>;
+  tools: UniformTool[];
 }

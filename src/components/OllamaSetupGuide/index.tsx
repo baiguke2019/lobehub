@@ -1,56 +1,42 @@
-import { ProviderCombine } from '@lobehub/icons';
-import { Flexbox, Highlighter, Snippet, Tabs } from '@lobehub/ui';
-import { Steps } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
-import { readableColor } from 'polished';
-import React, { memo, useMemo } from 'react';
+import { Flexbox, Highlighter, Snippet, Steps, Tabs } from '@lobehub/ui';
+import { memo } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
-const prefixCls = 'ant';
+import { ProviderCombine } from '@/components/LobeIcons';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  steps: css`
-    margin-block-start: 32px;
-    &.${prefixCls}-steps-small .${prefixCls}-steps-item-title {
-      margin-block-end: 16px;
-      font-size: 16px;
-      font-weight: bold;
-    }
-
-    .${prefixCls}-steps-item-description {
-      margin-block-end: 24px;
-    }
-
-    .${prefixCls}-steps-icon {
-      color: var(--steps-icon-color, ${cssVar.colorText}) !important;
-    }
-  `,
-}));
+const stepsStyles = {
+  description: { marginBlockEnd: 24 },
+  title: { fontSize: 16, fontWeight: 'bold', marginBlockEnd: 16 },
+} as const;
 
 const SetupGuide = memo(() => {
-  const iconColor = useMemo(() => readableColor(cssVar.colorPrimary), []);
   const { t } = useTranslation('components');
   return (
     <>
       <ProviderCombine provider={'ollama'} size={30} style={{ marginBottom: -8, marginLeft: 4 }} />
       <Tabs
-        compact
         items={[
           {
             children: (
               <Steps
-                className={styles.steps}
-                direction={'vertical'}
+                orientation={'vertical'}
+                style={{ marginBlockStart: 32 }}
+                styles={stepsStyles}
                 items={[
                   {
                     description: (
                       <Trans
-                        components={[
-                          <span key="0" />,
-                          <a href={'https://ollama.com/download'} key="1" rel="noreferrer" target="_blank" />,
-                        ]}
                         i18nKey={'OllamaSetupGuide.install.description'}
                         ns={'components'}
+                        components={[
+                          <span key="0" />,
+                          <a
+                            href={'https://ollama.com/download'}
+                            key="1"
+                            rel="noreferrer"
+                            target="_blank"
+                          />,
+                        ]}
                       />
                     ),
                     status: 'process',
@@ -64,7 +50,7 @@ const SetupGuide = memo(() => {
                         <Flexbox gap={8}>
                           {t('OllamaSetupGuide.cors.macos')}
                           <Snippet language={'bash'}>
-                            {/* eslint-disable-next-line react/no-unescaped-entities */}
+                            {}
                             launchctl setenv OLLAMA_ORIGINS "*"
                           </Snippet>
                           {t('OllamaSetupGuide.cors.reboot')}
@@ -75,8 +61,6 @@ const SetupGuide = memo(() => {
                     title: t('OllamaSetupGuide.cors.title'),
                   },
                 ]}
-                size={'small'}
-                style={{ '--steps-icon-color': iconColor } as React.CSSProperties}
               />
             ),
             key: 'macos',
@@ -85,18 +69,24 @@ const SetupGuide = memo(() => {
           {
             children: (
               <Steps
-                className={styles.steps}
-                direction={'vertical'}
+                orientation={'vertical'}
+                style={{ marginBlockStart: 32 }}
+                styles={stepsStyles}
                 items={[
                   {
                     description: (
                       <Trans
-                        components={[
-                          <span key="0" />,
-                          <a href={'https://ollama.com/download'} key="1" rel="noreferrer" target="_blank" />,
-                        ]}
                         i18nKey={'OllamaSetupGuide.install.description'}
                         ns={'components'}
+                        components={[
+                          <span key="0" />,
+                          <a
+                            href={'https://ollama.com/download'}
+                            key="1"
+                            rel="noreferrer"
+                            target="_blank"
+                          />,
+                        ]}
                       />
                     ),
                     status: 'process',
@@ -114,8 +104,6 @@ const SetupGuide = memo(() => {
                     title: t('OllamaSetupGuide.cors.title'),
                   },
                 ]}
-                size={'small'}
-                style={{ '--steps-icon-color': iconColor } as React.CSSProperties}
               />
             ),
             key: 'windows',
@@ -124,8 +112,9 @@ const SetupGuide = memo(() => {
           {
             children: (
               <Steps
-                className={styles.steps}
-                direction={'vertical'}
+                orientation={'vertical'}
+                style={{ marginBlockStart: 32 }}
+                styles={stepsStyles}
                 items={[
                   {
                     description: (
@@ -136,6 +125,8 @@ const SetupGuide = memo(() => {
                         </Snippet>
                         <div>
                           <Trans
+                            i18nKey={'OllamaSetupGuide.install.linux.manual'}
+                            ns={'components'}
                             components={[
                               <span key="0" />,
                               <a
@@ -145,8 +136,6 @@ const SetupGuide = memo(() => {
                                 target="_blank"
                               />,
                             ]}
-                            i18nKey={'OllamaSetupGuide.install.linux.manual'}
-                            ns={'components'}
                           />
                         </div>
                       </Flexbox>
@@ -160,18 +149,17 @@ const SetupGuide = memo(() => {
                         <div>{t('OllamaSetupGuide.cors.description')}</div>
 
                         <div>{t('OllamaSetupGuide.cors.linux.systemd')}</div>
-                        {/* eslint-disable-next-line react/no-unescaped-entities */}
+                        {}
                         <Snippet language={'bash'}> sudo systemctl edit ollama.service</Snippet>
                         {t('OllamaSetupGuide.cors.linux.env')}
                         <Highlighter
-                          // eslint-disable-next-line react/no-children-prop
+                          fullFeatured
+                          showLanguage
+                          fileName={'ollama.service'}
+                          language={'bash'}
                           children={`[Service]
 
 Environment="OLLAMA_ORIGINS=*"`}
-                          fileName={'ollama.service'}
-                          fullFeatured
-                          language={'bash'}
-                          showLanguage
                         />
                         {t('OllamaSetupGuide.cors.linux.reboot')}
                       </Flexbox>
@@ -180,8 +168,6 @@ Environment="OLLAMA_ORIGINS=*"`}
                     title: t('OllamaSetupGuide.cors.title'),
                   },
                 ]}
-                size={'small'}
-                style={{ '--steps-icon-color': iconColor } as React.CSSProperties}
               />
             ),
             key: 'linux',
@@ -190,8 +176,9 @@ Environment="OLLAMA_ORIGINS=*"`}
           {
             children: (
               <Steps
-                className={styles.steps}
-                direction={'vertical'}
+                orientation={'vertical'}
+                style={{ marginBlockStart: 32 }}
+                styles={stepsStyles}
                 items={[
                   {
                     description: (
@@ -209,12 +196,12 @@ Environment="OLLAMA_ORIGINS=*"`}
                       <Flexbox gap={8}>
                         {t('OllamaSetupGuide.cors.description')}
                         <Highlighter
-                          fileName={'ollama.service'}
                           fullFeatured
-                          language={'bash'}
                           showLanguage
+                          fileName={'ollama.service'}
+                          language={'bash'}
                         >
-                          {/* eslint-disable-next-line react/no-unescaped-entities */}
+                          {}
                           docker run -d --gpus=all -v ollama:/root/.ollama -e OLLAMA_ORIGINS="*" -p
                           11434:11434 --name ollama ollama/ollama
                         </Highlighter>
@@ -224,14 +211,15 @@ Environment="OLLAMA_ORIGINS=*"`}
                     title: t('OllamaSetupGuide.cors.title'),
                   },
                 ]}
-                size={'small'}
-                style={{ '--steps-icon-color': iconColor } as React.CSSProperties}
               />
             ),
             key: 'docker',
             label: 'Docker',
           },
         ]}
+        style={{
+          width: '500px',
+        }}
       />
     </>
   );

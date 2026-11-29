@@ -1,16 +1,31 @@
-import { type AlertProps, type AvatarProps, type DivProps, type FlexboxProps } from '@lobehub/ui';
-import { type EditableMessageProps, type MetaData } from '@lobehub/ui/chat';
-import { type ReactNode } from 'react';
+import type { AlertProps, AvatarProps, DivProps, FlexboxProps } from '@lobehub/ui';
+import type { EditableMessageProps, MetaData } from '@lobehub/ui/chat';
+import type { ReactNode } from 'react';
+
+/**
+ * `MetaData` from `@lobehub/ui/chat` predates the agent's `name`/`title` split, so
+ * it only carries `title`. Every caller in this app passes an agent meta that also
+ * has `name` (see `useAgentMeta`), which is what the author label resolves from.
+ */
+export type ChatItemAvatarMeta = MetaData & { name?: string | null };
 
 export interface ChatItemProps extends Omit<FlexboxProps, 'children' | 'onChange'> {
   aboveMessage?: ReactNode;
+  actionAddon?: ReactNode;
   actions?: ReactNode;
   actionsWrapWidth?: number;
-  avatar: MetaData;
+  afterActions?: ReactNode;
+  /**
+   * Set on agent messages: the avatar becomes an agent avatar, drawing the
+   * agent's generated character when it has no avatar of its own. The id seeds
+   * that character; an empty id falls back to the conversation's agent.
+   */
+  agentId?: string | null;
+  avatar: ChatItemAvatarMeta;
   avatarProps?: AvatarProps;
   belowMessage?: ReactNode;
   children?: ReactNode;
-  customAvatarRender?: (avatar: MetaData, node: ReactNode) => ReactNode;
+  customAvatarRender?: (avatar: ChatItemAvatarMeta, node: ReactNode) => ReactNode;
   customErrorRender?: (error: AlertProps) => ReactNode;
   /**
    * @description Whether the chat item is disabled
@@ -26,6 +41,8 @@ export interface ChatItemProps extends Omit<FlexboxProps, 'children' | 'onChange
    */
   error?: AlertProps;
   fontSize?: number;
+  /** Rendered in the header row next to the time, independent of `showTitle`. */
+  headerAddon?: ReactNode;
   /**
    * @description Whether the chat item is in loading state
    */
@@ -36,9 +53,8 @@ export interface ChatItemProps extends Omit<FlexboxProps, 'children' | 'onChange
   message?: ReactNode;
   messageExtra?: ReactNode;
   /**
-   * Dynamic min-height for new screen effect, e.g. "calc(100dvh - 350px)"
+   * Avatar click handler
    */
-  newScreenMinHeight?: string;
   onAvatarClick?: () => void;
   onDoubleClick?: DivProps['onDoubleClick'];
   /**
@@ -51,10 +67,17 @@ export interface ChatItemProps extends Omit<FlexboxProps, 'children' | 'onChange
    */
   placement?: 'left' | 'right';
   /**
+   * Quiet header: name and time sit on one baseline, one colour step lighter than the message,
+   * like an IM author line. Off for the main chat, whose header stays as is.
+   */
+  quietHeader?: boolean;
+  /**
    * @description Whether to hide the avatar
    * @default false
    */
   showAvatar?: boolean;
+  /** Omit the identity row for a continuation in a grouped message feed. */
+  showHeader?: boolean;
   /**
    * @description Whether to show the title of the chat item
    */

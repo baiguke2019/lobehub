@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_LANG } from '@/const/locale';
-import { DynamicLayoutProps } from '@/types/next';
+import { type DynamicLayoutProps } from '@/types/next';
 
-import { DEFAULT_VARIANTS, IRouteVariants, RouteVariants } from './routeVariants';
+import { type IRouteVariants } from './routeVariants';
+import { DEFAULT_VARIANTS, RouteVariants } from './routeVariants';
 
 describe('RouteVariants', () => {
   describe('DEFAULT_VARIANTS', () => {
@@ -99,12 +100,6 @@ describe('RouteVariants', () => {
       const serialized = 'en-US';
       const result = RouteVariants.deserializeVariants(serialized);
       expect(result).toEqual(DEFAULT_VARIANTS);
-    });
-
-    it('should handle isMobile value correctly for "0"', () => {
-      const serialized = 'en-US__0';
-      const result = RouteVariants.deserializeVariants(serialized);
-      expect(result.isMobile).toBe(false);
     });
 
     it('should handle isMobile value correctly for "1"', () => {

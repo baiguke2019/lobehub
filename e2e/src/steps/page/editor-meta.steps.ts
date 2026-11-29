@@ -4,9 +4,83 @@
  * Step definitions for Page editor title and emoji editing E2E tests
  */
 import { Given, Then, When } from '@cucumber/cucumber';
-import { expect } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 
-import { CustomWorld, WAIT_TIMEOUT } from '../../support/world';
+import type { CustomWorld } from '../../support/world';
+import { WAIT_TIMEOUT } from '../../support/world';
+import { openDocsHome } from './docs-home';
+
+async function waitForPageWorkspaceReady(world: CustomWorld): Promise<void> {
+  const loadingSelectors = ['[aria-label="Loading"]', '.lobe-brand-loading'];
+  const start = Date.now();
+
+  while (Date.now() - start < WAIT_TIMEOUT) {
+    let loadingVisible = false;
+    for (const selector of loadingSelectors) {
+      const loading = world.page.locator(selector).first();
+      if ((await loading.count()) > 0 && (await loading.isVisible())) {
+        loadingVisible = true;
+        break;
+      }
+    }
+
+    if (loadingVisible) {
+      await world.page.waitForTimeout(300);
+      continue;
+    }
+
+    const readyCandidates = [
+      // Pages live inside Docs now: the Docs home quick action renders a FilePlus2
+      // icon, while the sidebar section keeps the SquarePen one.
+      world.page.locator(':is(button, [role="button"]):has(svg.lucide-file-plus-2)').first(),
+      world.page.locator(':is(button, [role="button"]):has(svg.lucide-square-pen)').first(),
+      world.page.locator('input[placeholder*="Search"], input[placeholder*="搜索"]').first(),
+      world.page.locator('a[href*="/resource/page/"]').first(),
+    ];
+
+    for (const candidate of readyCandidates) {
+      if ((await candidate.count()) > 0 && (await candidate.isVisible())) {
+        return;
+      }
+    }
+
+    await world.page.waitForTimeout(300);
+  }
+
+  throw new Error('Page workspace did not become ready in time');
+}
+
+async function clickNewPageButton(world: CustomWorld): Promise<void> {
+  await waitForPageWorkspaceReady(world);
+
+  const candidates = [
+    // Pages live inside Docs now: the home quick action renders a FilePlus2 icon,
+    // while the sidebar section keeps the SquarePen one.
+    world.page.locator(':is(button, [role="button"]):has(svg.lucide-file-plus-2)').first(),
+    world.page.locator(':is(button, [role="button"]):has(svg.lucide-square-pen)').first(),
+    world.page
+      .locator('svg.lucide-square-pen')
+      .first()
+      .locator('xpath=ancestor::*[self::button or @role="button"][1]'),
+    world.page.getByRole('button', { name: /create page|new page|新建文稿|新建/i }).first(),
+    world.page
+      .locator(
+        'button[title*="Create"], button[title*="Page"], button[title*="new"], button[title*="新建"]',
+      )
+      .first(),
+  ];
+
+  for (const candidate of candidates) {
+    if ((await candidate.count()) === 0) continue;
+    if (!(await candidate.isVisible())) continue;
+
+    await candidate.click();
+    await world.page.waitForTimeout(500);
+    return;
+  }
+
+  throw new Error('Could not find new page button');
+}
 
 // ============================================
 // Given Steps
@@ -16,18 +90,16 @@ Given('用户打开一个文稿编辑器', async function (this: CustomWorld) {
   console.log('   📍 Step: 创建并打开一个文稿...');
 
   // Navigate to page module
-  await this.page.goto('/page');
-  await this.page.waitForLoadState('networkidle', { timeout: 15_000 });
-  await this.page.waitForTimeout(1000);
+  await openDocsHome(this);
+  await waitForPageWorkspaceReady(this);
 
   // Create a new page via UI
-  const newPageButton = this.page.locator('svg.lucide-square-pen').first();
-  await newPageButton.click();
+  await clickNewPageButton(this);
   await this.page.waitForTimeout(1500);
 
   // Wait for navigation to page editor
-  await this.page.waitForURL(/\/page\/.+/, { timeout: WAIT_TIMEOUT });
-  await this.page.waitForLoadState('networkidle');
+  await this.page.waitForURL(/\/resource\/page\/.+/, { timeout: WAIT_TIMEOUT });
+  await this.page.waitForLoadState('domcontentloaded');
   await this.page.waitForTimeout(500);
 
   console.log('   ✅ 已打开文稿编辑器');
@@ -37,16 +109,14 @@ Given('用户打开一个带有 Emoji 的文稿', async function (this: CustomWo
   console.log('   📍 Step: 创建并打开一个带 Emoji 的文稿...');
 
   // First create and open a page
-  await this.page.goto('/page');
-  await this.page.waitForLoadState('networkidle', { timeout: 15_000 });
-  await this.page.waitForTimeout(1000);
+  await openDocsHome(this);
+  await waitForPageWorkspaceReady(this);
 
-  const newPageButton = this.page.locator('svg.lucide-square-pen').first();
-  await newPageButton.click();
+  await clickNewPageButton(this);
   await this.page.waitForTimeout(1500);
 
-  await this.page.waitForURL(/\/page\/.+/, { timeout: WAIT_TIMEOUT });
-  await this.page.waitForLoadState('networkidle');
+  await this.page.waitForURL(/\/resource\/page\/.+/, { timeout: WAIT_TIMEOUT });
+  await this.page.waitForLoadState('domcontentloaded');
   await this.page.waitForTimeout(500);
 
   // Add emoji by clicking the "Choose Icon" button
@@ -152,57 +222,9 @@ When('用户点击选择图标按钮', async function (this: CustomWorld) {
 When('用户选择一个 Emoji', async function (this: CustomWorld) {
   console.log('   📍 Step: 选择一个 Emoji...');
 
-  // Wait for emoji picker to be visible
-  await this.page.waitForTimeout(800);
-
-  // The emoji picker renders emojis as clickable span elements in a grid
-  // Look for emoji elements in the "Frequently used" or "Smileys & People" section
-  const emojiSelectors = [
-    // Emoji spans in the picker grid (matches emoji characters)
-    'span[style*="cursor: pointer"]',
-    'span[role="img"]',
-    '[data-emoji]',
-    // Emoji-mart style selectors
-    '.emoji-mart-emoji span',
-    'button[aria-label*="emoji"]',
-  ];
-
-  let clicked = false;
-  for (const selector of emojiSelectors) {
-    const emojis = this.page.locator(selector);
-    const count = await emojis.count();
-    console.log(`   📍 Debug: Found ${count} elements with selector "${selector}"`);
-    if (count > 0) {
-      // Click a random emoji (not the first to avoid default)
-      const index = Math.min(5, count - 1);
-      await emojis.nth(index).click();
-      clicked = true;
-      console.log(`   📍 Debug: Clicked emoji at index ${index}`);
-      break;
-    }
-  }
-
-  // Fallback: try to find any clickable element in the emoji popover
-  if (!clicked) {
-    console.log('   📍 Debug: Trying fallback - looking for emoji in popover');
-    const popover = this.page.locator('.ant-popover-inner, [class*="popover"]').first();
-    if ((await popover.count()) > 0) {
-      // Find spans that look like emojis (single character with emoji range)
-      const emojiSpans = popover.locator('span').filter({
-        hasText: /^[\p{Emoji}]$/u,
-      });
-      const count = await emojiSpans.count();
-      console.log(`   📍 Debug: Found ${count} emoji spans in popover`);
-      if (count > 0) {
-        await emojiSpans.nth(Math.min(5, count - 1)).click();
-        clicked = true;
-      }
-    }
-  }
-
-  if (!clicked) {
-    console.log('   ⚠️ Could not find emoji button, test may fail');
-  }
+  const emojiButton = this.page.locator('em-emoji-picker button[aria-posinset]').nth(5);
+  await emojiButton.waitFor({ state: 'visible', timeout: 10_000 });
+  await emojiButton.click();
 
   await this.page.waitForTimeout(1000);
 
@@ -212,11 +234,35 @@ When('用户选择一个 Emoji', async function (this: CustomWorld) {
 When('用户点击已有的 Emoji 图标', async function (this: CustomWorld) {
   console.log('   📍 Step: 点击已有的 Emoji 图标...');
 
-  // The emoji is displayed in an Avatar component with square shape
-  // Look for the emoji display element near the title
-  const emojiAvatar = this.page.locator('[class*="Avatar"]').first();
-  if ((await emojiAvatar.count()) > 0) {
-    await emojiAvatar.click();
+  // The setup step can leave the picker open over the title; a pointer aimed
+  // through it never lands on the emoji, so dismiss it first.
+  await this.page.keyboard.press('Escape');
+  await this.page.waitForTimeout(300);
+
+  // Docs lists every page in the sidebar with an Avatar for its emoji, so a
+  // bare `[class*="Avatar"]` matches a nav row instead of the editor's title.
+  // Take the first Avatar that is not inside a page link.
+  const avatars = this.page.locator('[class*="Avatar"]');
+  const avatarCount = await avatars.count();
+  let emojiAvatar: Locator | null = null;
+
+  for (let i = 0; i < avatarCount; i += 1) {
+    const candidate = avatars.nth(i);
+
+    const insideNavRow = await candidate.evaluate((node) =>
+      Boolean(node.closest('a[href*="/resource/page/"]')),
+    );
+
+    if (!insideNavRow) {
+      emojiAvatar = candidate;
+      break;
+    }
+  }
+
+  if (emojiAvatar) {
+    // Bounded: an unreachable target should fail the step fast instead of
+    // eating the whole 30s budget inside Playwright's default retry window.
+    await emojiAvatar.click({ timeout: 5000 });
   } else {
     // Fallback: look for span with emoji
     const emojiSpan = this.page
@@ -224,7 +270,7 @@ When('用户点击已有的 Emoji 图标', async function (this: CustomWorld) {
       .filter({ hasText: /^[\u{1F300}-\u{1F9FF}]$/u })
       .first();
     if ((await emojiSpan.count()) > 0) {
-      await emojiSpan.click();
+      await emojiSpan.click({ timeout: 5000 });
     }
   }
 

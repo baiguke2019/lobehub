@@ -1,14 +1,10 @@
+import type { UserMemoryExperienceInsert } from '@lobechat/types';
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  NewUserMemoryExperience,
-  userMemories,
-  userMemoriesExperiences,
-  users,
-} from '../../../schemas';
-import { LobeChatDatabase } from '../../../type';
 import { getTestDB } from '../../../core/getTestDB';
+import { userMemories, userMemoriesExperiences, users } from '../../../schemas';
+import type { LobeChatDatabase } from '../../../type';
 import { UserMemoryExperienceModel } from '../experience';
 
 const userId = 'experience-test-user';
@@ -31,7 +27,7 @@ beforeEach(async () => {
 describe('UserMemoryExperienceModel', () => {
   describe('create', () => {
     it('should create a new experience', async () => {
-      const experienceData: Omit<NewUserMemoryExperience, 'userId'> = {
+      const experienceData: Omit<UserMemoryExperienceInsert, 'userId'> = {
         type: 'lesson',
         situation: 'When debugging code',
         reasoning: 'Checking logs helps identify issues',
@@ -86,17 +82,13 @@ describe('UserMemoryExperienceModel', () => {
       ]);
     });
 
-    it('should return experiences for current user only', async () => {
+    it('returns current user experiences newest first', async () => {
       const result = await experienceModel.query();
 
       expect(result).toHaveLength(2);
       expect(result.every((e) => e.userId === userId)).toBe(true);
-    });
 
-    it('should order by createdAt desc', async () => {
-      const result = await experienceModel.query();
-
-      expect(result[0].id).toBe('experience-2'); // Most recent first
+      expect(result[0].id).toBe('experience-2');
       expect(result[1].id).toBe('experience-1');
     });
 
@@ -105,13 +97,6 @@ describe('UserMemoryExperienceModel', () => {
 
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe('experience-2');
-    });
-
-    it('should not return other users experiences', async () => {
-      const result = await experienceModel.query();
-
-      const otherExperience = result.find((e) => e.id === 'other-experience');
-      expect(otherExperience).toBeUndefined();
     });
   });
 
@@ -400,13 +385,16 @@ describe('UserMemoryExperienceModel', () => {
       ]);
     });
 
-    it('should return paginated list with default parameters', async () => {
+    it('returns the default experience page within the user scope', async () => {
       const result = await experienceModel.queryList();
 
       expect(result.items).toHaveLength(3);
       expect(result.page).toBe(1);
       expect(result.pageSize).toBe(20);
       expect(result.total).toBe(3);
+
+      const otherExperience = result.items.find((e) => e.id === 'other-list-exp');
+      expect(otherExperience).toBeUndefined();
     });
 
     it('should return correct page and pageSize', async () => {
@@ -437,28 +425,64 @@ describe('UserMemoryExperienceModel', () => {
       expect(result.pageSize).toBe(100);
     });
 
-    it('should search by query in title', async () => {
+    it('hydrates external candidates through current user and list filters', async () => {
+      const ftsSearchCandidates = vi.fn().mockResolvedValue({
+        candidates: [
+          { id: 'other-list-exp', score: 12 },
+          { id: 'deleted-list-exp', score: 10 },
+          { id: 'list-exp-2', score: 8 },
+          { id: 'list-exp-1', score: 6 },
+        ],
+        total: 4,
+      });
+      const model = new UserMemoryExperienceModel(serverDB, userId, {
+        ftsSearchCandidateEnabled: true,
+        ftsSearchCandidates,
+      });
+
+      const result = await model.queryList({ q: 'candidate', tags: ['tag1'], types: ['lesson'] });
+
+      expect(result.items.map(({ id }) => id)).toEqual(['list-exp-1']);
+      expect(result.total).toBe(1);
+      expect(ftsSearchCandidates).toHaveBeenCalledWith({
+        entity: 'memoryExperiences',
+        filters: {
+          memoryTagMatch: 'any',
+          memoryTags: ['tag1'],
+          memoryTypes: ['lesson'],
+        },
+        pagination: {},
+        query: {
+          fields: ['parent_title', 'situation', 'key_learning', 'action'],
+          text: 'candidate',
+        },
+      });
+    });
+
+    // BM25 search requires pg_search extension (ParadeDB), not available in PGlite
+    const isServerDB = process.env.TEST_SERVER_DB === '1';
+    it.skipIf(!isServerDB)('should search by query in title', async () => {
       const result = await experienceModel.queryList({ q: 'Searchable Title' });
 
       expect(result.items).toHaveLength(1);
       expect(result.items[0].id).toBe('list-exp-3');
     });
 
-    it('should search by query in situation', async () => {
+    it.skipIf(!isServerDB)('should search by query in situation', async () => {
       const result = await experienceModel.queryList({ q: 'Searchable situation' });
 
       expect(result.items).toHaveLength(1);
       expect(result.items[0].id).toBe('list-exp-3');
     });
 
-    it('should search by query in keyLearning', async () => {
+    it.skipIf(!isServerDB)('should search by query in keyLearning', async () => {
       const result = await experienceModel.queryList({ q: 'Searchable learning' });
 
       expect(result.items).toHaveLength(1);
       expect(result.items[0].id).toBe('list-exp-3');
     });
 
-    it('should search by query in action', async () => {
+    it.skipIf(!isServerDB)('should search by query in action', async () => {
       const result = await experienceModel.queryList({ q: 'Searchable action' });
 
       expect(result.items).toHaveLength(1);
@@ -505,13 +529,6 @@ describe('UserMemoryExperienceModel', () => {
       expect(result.items[0].id).toBe('list-exp-2'); // 0.9
       expect(result.items[1].id).toBe('list-exp-1'); // 0.8
       expect(result.items[2].id).toBe('list-exp-3'); // 0.7
-    });
-
-    it('should not return other users experiences', async () => {
-      const result = await experienceModel.queryList();
-
-      const otherExperience = result.items.find((e) => e.id === 'other-list-exp');
-      expect(otherExperience).toBeUndefined();
     });
 
     it('should return correct fields structure', async () => {

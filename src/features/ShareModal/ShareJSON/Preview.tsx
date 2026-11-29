@@ -1,5 +1,4 @@
-import { Highlighter } from '@lobehub/ui';
-import { cx } from 'antd-style';
+import { cx, Highlighter } from '@lobehub/ui';
 import { memo } from 'react';
 
 import { containerStyles } from '../style';
@@ -7,16 +6,16 @@ import { containerStyles } from '../style';
 const Preview = memo<{ content: string }>(({ content }) => {
   return (
     <div
-      className={cx(containerStyles.preview, containerStyles.previewWide)}
-      style={{ padding: 16 }}
+      className={cx(containerStyles.preview, containerStyles.previewText)}
+      style={{ padding: '24px 28px' }}
     >
       <Highlighter
+        wrap
         language={'json'}
+        variant={'borderless'}
         style={{
           fontSize: 12,
         }}
-        variant={'borderless'}
-        wrap
       >
         {content}
       </Highlighter>

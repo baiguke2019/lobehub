@@ -1,13 +1,23 @@
-import { promptAgentKnowledge } from '@lobechat/prompts';
 import type { FileContent, KnowledgeBaseInfo } from '@lobechat/prompts';
+import { promptAgentKnowledge } from '@lobechat/prompts';
 import debug from 'debug';
 
 import { BaseFirstUserContentProvider } from '../base/BaseFirstUserContentProvider';
 import type { PipelineContext, ProcessorOptions } from '../types';
 
+declare module '../types' {
+  interface PipelineContextMetadataOverrides {
+    filesCount?: number;
+    knowledgeBasesCount?: number;
+    knowledgeInjected?: boolean;
+  }
+}
+
 const log = debug('context-engine:provider:KnowledgeInjector');
 
 export interface KnowledgeInjectorConfig {
+  /** Whether `readAttachment` is in the request's tool set, so oversized file previews can name it */
+  canReadAttachment?: boolean;
   /** File contents to inject */
   fileContents?: FileContent[];
   /** Knowledge bases to inject */
@@ -29,13 +39,16 @@ export class KnowledgeInjector extends BaseFirstUserContentProvider {
     super(options);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   protected buildContent(_context: PipelineContext): string | null {
     const fileContents = this.config.fileContents || [];
     const knowledgeBases = this.config.knowledgeBases || [];
 
     // Generate unified knowledge prompt
-    const formattedContent = promptAgentKnowledge({ fileContents, knowledgeBases });
+    const formattedContent = promptAgentKnowledge({
+      canReadAttachment: this.config.canReadAttachment,
+      fileContents,
+      knowledgeBases,
+    });
 
     if (!formattedContent) {
       log('No knowledge to inject');

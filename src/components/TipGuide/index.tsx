@@ -1,79 +1,57 @@
-import { ActionIcon, Flexbox, Popover } from '@lobehub/ui';
-import { ConfigProvider, type TooltipProps } from 'antd';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
+import { ActionIcon, Flexbox, Popover, type PopoverPlacement } from '@lobehub/ui';
+import * as stylex from '@stylexjs/stylex';
 import { XIcon } from 'lucide-react';
 import { type CSSProperties, type FC, type ReactNode } from 'react';
 
-const styles = createStaticStyles(({ css }) => {
-  return {
-    close: css`
-      color: white;
-    `,
-    container: css`
-      position: relative;
-    `,
-    footer: css`
-      display: flex;
-      justify-content: end;
-      width: 100%;
-    `,
-    overlay: css`
-      .ant-popover-inner {
-        border: none;
-      }
-    `,
-    tip: css`
-      position: absolute;
-      inset-inline-start: 50%;
-      transform: translate(-50%);
-    `,
-  };
+const styles = stylex.create({
+  close: { color: 'white' },
+  container: { position: 'relative' },
 });
 
 export interface TipGuideProps {
   /**
-   * 引导内容
+   * Guide content
    */
   children?: ReactNode;
   /**
-   * 类名
+   * Class name
    */
   className?: string;
   /**
-   * 默认时候的打开状态
+   * Default open state
    */
   defaultOpen?: boolean;
   /**
-   * 用于自定义 footer 部分的 render api
+   * Render function for customizing the footer section
    */
   footerRender?: (dom: ReactNode) => ReactNode;
   /**
-   * 最大宽度
+   * Maximum width
    */
   maxWidth?: number;
   /**
-   * 纵向偏移值
+   * Vertical offset value
    */
   offsetY?: number;
   /**
-   * 当 open 属性变化时候的触发
+   * Callback triggered when the open property changes
    */
   onOpenChange: (open: boolean) => void;
   /**
-   * 受控的 open 属性
+   * Controlled open property
    */
   open?: boolean;
   /**
-   * Tooltip 位置，默认为 bottom
+   * Tooltip placement, defaults to bottom
    */
-  placement?: TooltipProps['placement'];
+  placement?: PopoverPlacement;
   /**
    * style
    */
   style?: CSSProperties;
   tip?: boolean;
   /**
-   * 引导标题
+   * Guide title
    */
   title: string;
 }
@@ -89,60 +67,42 @@ const TipGuide: FC<TipGuideProps> = ({
   open,
   onOpenChange: setOpen,
 }) => {
+  if (!open) return children;
+
   return (
-    <ConfigProvider
-      theme={{
-        components: {
-          Badge: { fontSize: 12, lineHeight: 1 },
-          Button: { colorPrimary: cssVar.blue7 },
-          Checkbox: {
-            colorPrimary: cssVar.blue7,
-            colorText: cssVar.colorTextLightSolid,
-          },
-          Popover: { colorText: cssVar.colorTextLightSolid },
-        },
-      }}
-    >
-      {open ? (
-        <div className={styles.container}>
-          <div
-            style={{
-              marginTop: offsetY,
-            }}
-          >
-            <Popover
-              arrow={true}
-              classNames={{
-                root: cx(className, styles.overlay),
-              }}
-              content={
-                <Flexbox gap={24} horizontal style={{ userSelect: 'none' }}>
-                  <div>{title}</div>
-                  <ActionIcon
-                    className={styles.close}
-                    icon={XIcon}
-                    onClick={() => {
-                      setOpen(false);
-                    }}
-                    size={'small'}
-                  />
-                </Flexbox>
-              }
-              open={open}
-              placement={placement}
-              styles={{
-                root: { maxWidth, zIndex: 1000, ...style },
-              }}
-              trigger="hover"
-            >
-              {children}
-            </Popover>
-          </div>
-        </div>
-      ) : (
-        children
-      )}
-    </ConfigProvider>
+    <div {...stylex.props(styles.container)}>
+      <div
+        style={{
+          marginTop: offsetY,
+        }}
+      >
+        <Popover
+          arrow={true}
+          classNames={{ root: className }}
+          open={open}
+          placement={placement}
+          trigger="hover"
+          content={
+            <Flexbox horizontal gap={24} style={{ userSelect: 'none' }}>
+              <div>{title}</div>
+              <ActionIcon
+                className={stylex.props(styles.close).className}
+                icon={XIcon}
+                size={'small'}
+                onClick={() => {
+                  setOpen(false);
+                }}
+              />
+            </Flexbox>
+          }
+          styles={{
+            root: { maxWidth, zIndex: 1000, ...style },
+          }}
+        >
+          {children}
+        </Popover>
+      </div>
+    </div>
   );
 };
 

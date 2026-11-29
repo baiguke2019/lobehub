@@ -1,9 +1,9 @@
-import { Center, Empty, Flexbox } from '@lobehub/ui';
-import { useTheme } from 'antd-style';
+import { Center, Empty, Flexbox, useTheme } from '@lobehub/ui';
 import { Boxes } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import Agents from '@/features/MCPPluginDetail/Agents';
 import Deployment from '@/features/MCPPluginDetail/Deployment';
 import { DetailProvider } from '@/features/MCPPluginDetail/DetailProvider';
 import Header from '@/features/MCPPluginDetail/Header';
@@ -12,6 +12,7 @@ import Overview from '@/features/MCPPluginDetail/Overview';
 import Schema from '@/features/MCPPluginDetail/Schema';
 import Score from '@/features/MCPPluginDetail/Score';
 import { useDiscoverStore } from '@/store/discover';
+import { mcpSelectors } from '@/store/discover/selectors';
 import { useToolStore } from '@/store/tool';
 import { McpNavKey } from '@/types/discover';
 
@@ -28,28 +29,27 @@ const Detail = memo<DetailProps>(({ identifier: defaultIdentifier, defaultTab, n
   const { t } = useTranslation('plugin');
 
   const theme = useTheme(); // Keep for colorBgContainerSecondary (not in cssVar)
-  const [activeMCPIdentifier, isMcpListInit] = useToolStore((s) => [
-    s.activeMCPIdentifier,
-    s.isMcpListInit,
-  ]);
+  const list = useToolStore((s) => s.mcpPluginList);
 
-  const identifier = defaultIdentifier ?? activeMCPIdentifier;
+  // Without an explicit identifier the detail defaults to the first marketplace
+  // row, once the list has painted (from storage or the server).
+  const identifier = defaultIdentifier ?? list?.items?.[0]?.identifier;
 
   const useMcpDetail = useDiscoverStore((s) => s.useFetchMcpDetail);
-  const { data, isLoading } = useMcpDetail({ identifier });
+  const { isLoading, queryKey } = useMcpDetail({ identifier });
+  const data = useDiscoverStore(mcpSelectors.mcpDetail(queryKey));
 
-  // 如果有明确传入的 identifier，跳过 isMcpListInit 检查
-  const shouldWaitForInit = !defaultIdentifier && !isMcpListInit;
-  if (shouldWaitForInit || isLoading) return <Loading />;
+  // An explicit identifier never waits on the list; otherwise wait for it to paint.
+  if ((!defaultIdentifier && !list) || isLoading) return <Loading />;
 
   if (!identifier)
     return (
       <Center
         height={'100%'}
+        width={'100%'}
         style={{
           background: theme.colorBgContainerSecondary,
         }}
-        width={'100%'}
       >
         <Empty
           description={t('store.emptySelectHint')}
@@ -65,8 +65,8 @@ const Detail = memo<DetailProps>(({ identifier: defaultIdentifier, defaultTab, n
       <Flexbox gap={16}>
         <Header inModal />
         <Nav
-          activeTab={activeTab as McpNavKey}
           inModal
+          activeTab={activeTab as McpNavKey}
           noSettings={noSettings}
           setActiveTab={setActiveTab}
         />
@@ -76,6 +76,7 @@ const Detail = memo<DetailProps>(({ identifier: defaultIdentifier, defaultTab, n
           {activeTab === McpNavKey.Deployment && <Deployment />}
           {activeTab === McpNavKey.Schema && <Schema />}
           {activeTab === McpNavKey.Score && <Score />}
+          {activeTab === McpNavKey.Agents && <Agents inModal />}
         </Flexbox>
       </Flexbox>
     </DetailProvider>

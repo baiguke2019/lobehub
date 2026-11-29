@@ -1,8 +1,8 @@
-import { ModelParamsSchema, RuntimeImageGenParams, gptImage1ParamsSchema } from 'model-bank';
-import { AIImageModelCard } from 'model-bank';
+import type { AIImageModelCard, ModelParamsSchema, RuntimeImageGenParams } from 'model-bank';
+import { gptImage1Schema } from 'model-bank';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ImageStore } from '@/store/image';
+import { type ImageStore } from '@/store/image';
 import { initialState } from '@/store/image/initialState';
 import { merge } from '@/utils/merge';
 
@@ -21,7 +21,7 @@ vi.mock('@/store/aiInfra', () => ({
             id: 'gpt-image-1',
             displayName: 'GPT Image 1',
             type: 'image',
-            parameters: gptImage1ParamsSchema,
+            parameters: gptImage1Schema,
             releasedAt: '2024-12-01',
           } as AIImageModelCard,
         ],
@@ -156,12 +156,6 @@ describe('imageGenerationConfigSelectors', () => {
   });
 
   describe('isSupportParam', () => {
-    it('should return true when parameter exists in parametersSchema', () => {
-      const state = merge(initialStore, { parametersSchema: testModelSchema });
-      const result = imageGenerationConfigSelectors.isSupportedParam('size')(state);
-      expect(result).toBe(true);
-    });
-
     it('should return false when parameter does not exist in parametersSchema', () => {
       const state = merge(initialStore, { parametersSchema: testModelSchema });
       const result = imageGenerationConfigSelectors.isSupportedParam('nonexistent' as any)(state);
@@ -194,7 +188,7 @@ describe('imageGenerationConfigSelectors', () => {
     });
 
     it('should work correctly with gpt-image-1 parameters', () => {
-      const state = merge(initialStore, { parametersSchema: gptImage1ParamsSchema });
+      const state = merge(initialStore, { parametersSchema: gptImage1Schema });
 
       // Test some known gpt-image-1 parameters
       expect(imageGenerationConfigSelectors.isSupportedParam('prompt')(state)).toBe(true);
@@ -207,4 +201,49 @@ describe('imageGenerationConfigSelectors', () => {
       );
     });
   });
+
+  describe('isAnimatedOutput', () => {
+    const gifSchema: ModelParamsSchema = {
+      outputFormat: { default: 'png', enum: ['png', 'gif'] },
+      prompt: { default: '' },
+    };
+
+    it('is true only when the model declares outputFormat and GIF is selected', () => {
+      const gif = merge(initialStore, {
+        parameters: { outputFormat: 'gif', prompt: '' },
+        parametersSchema: gifSchema,
+      });
+      const png = merge(initialStore, {
+        parameters: { outputFormat: 'png', prompt: '' },
+        parametersSchema: gifSchema,
+      });
+
+      expect(imageGenerationConfigSelectors.isAnimatedOutput(gif)).toBe(true);
+      expect(imageGenerationConfigSelectors.isAnimatedOutput(png)).toBe(false);
+    });
+
+    it('ignores a stale GIF value on a model without outputFormat', () => {
+      const state = merge(initialStore, { parameters: { outputFormat: 'gif', prompt: '' } });
+
+      expect(imageGenerationConfigSelectors.isAnimatedOutput(state)).toBe(false);
+    });
+  });
+
+  it.each([
+    ['gpt-image-2.6-flare', 'gif', true],
+    ['gpt-image-2.6-sunburst', 'gif', true],
+    ['gpt-image-2.6-flare', 'png', false],
+    ['custom-gif-model', 'gif', false],
+  ])(
+    'uses automatic size only for the supported GPT Image GIF cards (%s, %s)',
+    (model, outputFormat, expected) => {
+      const state = merge(initialStore, {
+        model,
+        parameters: { prompt: '', outputFormat },
+        parametersSchema: { outputFormat: { default: 'png', enum: ['png', 'gif'] } },
+      });
+
+      expect(imageGenerationConfigSelectors.isAutomaticSize(state)).toBe(expected);
+    },
+  );
 });

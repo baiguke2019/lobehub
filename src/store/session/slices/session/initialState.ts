@@ -18,24 +18,22 @@ export interface SessionState {
    */
   isAgentPinned: boolean;
   isSearching: boolean;
-  isSessionsFirstFetchFinished: boolean;
   pinnedSessions: LobeSessions;
-  searchKeywords: string;
   /**
    * @title Session ID being renamed
    * @description Used to control the display state of the session rename modal
    */
   sessionRenamingId: string | null;
+  /**
+   * it means defaultSessions
+   */
+  sessions: LobeSessions;
   sessionSearchKeywords?: string;
   /**
    * @title Session ID being updated
    * @description Used to display loading state when session is being updated
    */
   sessionUpdatingId: string | null;
-  /**
-   * it means defaultSessions
-   */
-  sessions: LobeSessions;
 }
 
 export const initialSessionState: SessionState = {
@@ -44,9 +42,7 @@ export const initialSessionState: SessionState = {
   defaultSessions: [],
   isAgentPinned: false,
   isSearching: false,
-  isSessionsFirstFetchFinished: false,
   pinnedSessions: [],
-  searchKeywords: '',
   sessionRenamingId: null,
   sessionUpdatingId: null,
   sessions: [],

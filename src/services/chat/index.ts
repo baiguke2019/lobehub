@@ -1,83 +1,102 @@
-import { AgentBuilderIdentifier } from '@lobechat/builtin-tool-agent-builder';
-import { KLAVIS_SERVER_TYPES, LOBEHUB_SKILL_PROVIDERS } from '@lobechat/const';
-import type { OfficialToolItem } from '@lobechat/context-engine';
+import { stripAssistantReasoningForReplay } from '@lobechat/agent-runtime';
+import { getUnavailableBuiltinToolIds, getUserDisabledToolIds } from '@lobechat/builtin-tools';
 import {
-  type FetchSSEOptions,
-  fetchSSE,
-  getMessageError,
-  standardizeAnimationStyle,
-} from '@lobechat/fetch-sse';
-import { AgentRuntimeError, type ChatCompletionErrorPayload } from '@lobechat/model-runtime';
+  REQUEST_AGENT_ID_HEADER,
+  REQUEST_OPERATION_ID_HEADER,
+  REQUEST_TOPIC_ID_HEADER,
+  REQUEST_TRIGGER_HEADER,
+} from '@lobechat/const';
+import type { LobeToolManifest } from '@lobechat/context-engine';
+import { type FetchSSEOptions } from '@lobechat/fetch-sse';
+import { fetchSSE, standardizeAnimationStyle } from '@lobechat/fetch-sse';
+import type { ChatCompletionErrorPayload } from '@lobechat/model-runtime';
+import { isResponsesAPIModel } from '@lobechat/model-runtime/providers/openai/modelId';
+import { AgentRuntimeError } from '@lobechat/model-runtime/utils/createError';
 import {
   ChatErrorType,
+  type ChatMessageError,
+  getAutoPluginIds,
+  getBuiltinOverrides,
+  getOptedInPluginIds,
+  type RequestTrigger,
+  type RuntimeAdditionalContextFragment,
   type RuntimeInitialContext,
   type RuntimeStepContext,
   type TracePayload,
   TraceTagMap,
   type UIChatMessage,
 } from '@lobechat/types';
-import {
-  type PluginRequestPayload,
-  createHeadersWithPluginSettings,
-} from '@lobehub/chat-plugin-sdk';
 import { merge } from 'es-toolkit/compat';
-import { ModelProvider } from 'model-bank';
+import { ModelProvider } from 'model-bank/modelProvider';
 
 import { DEFAULT_AGENT_CONFIG } from '@/const/settings';
 import { getSearchConfig } from '@/helpers/getSearchConfig';
+import { resolveAgentConnectorActivation } from '@/helpers/toolEngineering/connectorActivation';
+import { oneShotRelay } from '@/services/llmRelay';
 import { getAgentStoreState } from '@/store/agent';
-import {
-  agentByIdSelectors,
-  agentChatConfigSelectors,
-  agentSelectors,
-  chatConfigByIdSelectors,
-} from '@/store/agent/selectors';
+import { agentChatConfigSelectors, agentSelectors } from '@/store/agent/selectors';
 import { aiProviderSelectors, getAiInfraStoreState } from '@/store/aiInfra';
-import { getChatStoreState } from '@/store/chat';
 import { getToolStoreState } from '@/store/tool';
-import {
-  builtinToolSelectors,
-  klavisStoreSelectors,
-  lobehubSkillStoreSelectors,
-  pluginSelectors,
-} from '@/store/tool/selectors';
+import { runtimeUninstalledBuiltinTools } from '@/store/tool/slices/builtin/projection';
 import { getUserStoreState, useUserStore } from '@/store/user';
 import {
   settingsSelectors,
   userGeneralSettingsSelectors,
   userProfileSelectors,
 } from '@/store/user/selectors';
-import type { ChatStreamPayload, OpenAIChatMessage } from '@/types/openai/chat';
+import { type ChatStreamPayload } from '@/types/openai/chat';
 import { createErrorResponse } from '@/utils/errorResponse';
-import { createTraceHeader, getTraceId } from '@/utils/trace';
+import { createTraceHeader } from '@/utils/trace';
 
 import { createHeaderWithAuth } from '../_auth';
 import { API_ENDPOINTS } from '../_url';
 import { findDeploymentName, isEnableFetchOnClient, resolveRuntimeProvider } from './helper';
+import { type ResolvedAgentConfig } from './mecha';
 import {
-  type ResolvedAgentConfig,
   contextEngineering,
   getTargetAgentId,
   initializeWithClientStore,
-  resolveModelExtendParams,
+  resolveBrowserModelParams,
 } from './mecha';
 import { type FetchOptions } from './types';
 
-interface GetChatCompletionPayload extends Partial<Omit<ChatStreamPayload, 'messages'>> {
+const providersWithDeploymentName = new Set<string>([
+  ModelProvider.Azure,
+  ModelProvider.AzureAI,
+  ModelProvider.KimiCodingPlan,
+  ModelProvider.Qwen,
+  ModelProvider.Spark,
+  ModelProvider.Volcengine,
+  ModelProvider.VolcengineCodingPlan,
+]);
+export interface GetChatCompletionPayload extends Partial<Omit<ChatStreamPayload, 'messages'>> {
+  additionalContexts?: readonly RuntimeAdditionalContextFragment[];
   agentId?: string;
+  /**
+   * Attachments sent as a preview plus file id because the request's attachment
+   * budget is spent (planned by `shouldCompress`).
+   */
+  attachmentPreviewFileIds?: string[];
+  discoveryExcludedToolIds?: string[];
+  discoveryManifests?: Record<string, LobeToolManifest>;
   groupId?: string;
   messages: UIChatMessage[];
   /**
    * Pre-resolved agent config from AgentRuntime layer.
-   * Required to ensure config consistency and proper isSubTask filtering.
+   * Required to ensure config consistency and proper isSubAgent filtering.
    */
   resolvedAgentConfig: ResolvedAgentConfig;
   topicId?: string;
 }
 
-type ChatStreamInputParams = Partial<Omit<ChatStreamPayload, 'messages'>> & {
-  messages?: (UIChatMessage | OpenAIChatMessage)[];
-};
+export interface PreparedAssistantMessageContext {
+  options: FetchOptions;
+  params: Partial<ChatStreamPayload>;
+  /** Forced or configured `preserveThinking` for the payload, when the model supports it. */
+  preserveThinking?: boolean;
+  /** Whether the assistant reasoning in history is replayed to the model. */
+  replayAssistantReasoning: boolean;
+}
 
 interface FetchAITaskResultParams extends FetchSSEOptions {
   abortController?: AbortController;
@@ -88,10 +107,15 @@ interface FetchAITaskResultParams extends FetchSSEOptions {
    */
   onLoadingChange?: (loading: boolean) => void;
   /**
-   * Request object
+   * Request object. The messages are the task's complete prompt and are sent as-is.
    */
-  params: ChatStreamInputParams;
+  params: Partial<ChatStreamPayload>;
   trace?: TracePayload;
+  /**
+   * Request source recorded on spend / route-attempt logs. Required so every
+   * preset task names its own feature instead of being counted as `chat`.
+   */
+  trigger: RequestTrigger;
 }
 
 interface CreateAssistantMessageStream extends FetchSSEOptions {
@@ -99,24 +123,51 @@ interface CreateAssistantMessageStream extends FetchSSEOptions {
   historySummary?: string;
   /** Initial context for page editor (captured at operation start) */
   initialContext?: RuntimeInitialContext;
+  metadata?: FetchOptions['metadata'];
   params: GetChatCompletionPayload;
   /** Step context for page editor (updated each step) */
   stepContext?: RuntimeStepContext;
   trace?: TracePayload;
 }
 
+/**
+ * A relayed call that fails on the device reaches the stream as its executor's
+ * error (`{ provider, errorType, error }`), not the `ChatMessageError`
+ * (`{ type, body, message }`) the legacy browser path produced for the same
+ * failure. Callers read `type` / `body.error` (the Ollama error views, the
+ * provider checker), so give them that shape again.
+ */
+const toRelayedChatError = (error: ChatMessageError): ChatMessageError => {
+  const relayed = error as unknown as {
+    error?: { message?: unknown };
+    errorType?: unknown;
+    message?: unknown;
+    type?: unknown;
+  };
+  if (!relayed || typeof relayed !== 'object' || relayed.type || !relayed.errorType) return error;
+  const message =
+    (typeof relayed.error?.message === 'string' && relayed.error.message) ||
+    (typeof relayed.message === 'string' && relayed.message) ||
+    String(relayed.errorType);
+  return { body: relayed, message, type: relayed.errorType as ChatMessageError['type'] };
+};
+
 class ChatService {
-  createAssistantMessage = async (
+  buildAssistantMessageContext = async (
     {
       messages,
       agentId,
       groupId,
+      additionalContexts,
+      attachmentPreviewFileIds,
+      discoveryExcludedToolIds,
+      discoveryManifests,
       topicId,
       resolvedAgentConfig,
       ...params
     }: GetChatCompletionPayload,
     options?: FetchOptions,
-  ) => {
+  ): Promise<PreparedAssistantMessageContext> => {
     const payload = merge(
       {
         model: DEFAULT_AGENT_CONFIG.model,
@@ -128,7 +179,7 @@ class ChatService {
 
     // =================== 1. use pre-resolved agent config =================== //
     // Config is resolved in AgentRuntime layer (internal_createAgentState)
-    // which handles isSubTask filtering, disableTools, and tools generation
+    // which handles isSubAgent filtering, disableTools, and tools generation
 
     const targetAgentId = getTargetAgentId(agentId);
 
@@ -139,6 +190,7 @@ class ChatService {
       chatConfig,
       enabledManifests = [],
       enabledToolIds = [],
+      plugins,
       tools,
     } = resolvedAgentConfig;
 
@@ -147,141 +199,114 @@ class ChatService {
 
     // =================== 1.1 process user memories =================== //
 
-    const enableUserMemories = settingsSelectors.memoryEnabled(getUserStoreState());
+    const userLevelMemoryEnabled = settingsSelectors.memoryEnabled(getUserStoreState());
+    // Agent-level memory toggle takes priority over user-level setting,
+    // matching the logic in useMemoryEnabled hook
+    const enableUserMemories = chatConfig.memory?.enabled ?? userLevelMemoryEnabled;
+    const userMemorySettings = settingsSelectors.currentMemorySettings(getUserStoreState());
+    const effectiveMemoryEffort =
+      chatConfig.memory?.effort ?? userMemorySettings.effort ?? 'medium';
 
-    // =================== 1.2 build agent builder context =================== //
+    // =================== 1.2 resolve model parameters =================== //
 
-    // Check if Agent Builder tool is enabled and build context for it
-    // Note: When Agent Builder is active, we need to get the context of the agent being edited,
-    // which is stored in chatStore.activeAgentId, not the targetAgentId (which is the Agent Builder itself)
-    const isAgentBuilderEnabled = enabledToolIds.includes(AgentBuilderIdentifier);
-    let agentBuilderContext;
+    // Make sure the user's saved model-instance reasoning config is loaded
+    // before the synchronous store reads below — after a reload the
+    // ReasoningConfigLoader SWR fetch may still be in flight when the user
+    // sends the first message. No-op once cached; failures fall back to
+    // level defaults.
+    await getAiInfraStoreState().ensureModelReasoningConfig(payload.model, payload.provider!);
 
-    if (isAgentBuilderEnabled) {
-      const activeAgentId = getChatStoreState().activeAgentId || '';
-      const baseContext =
-        agentByIdSelectors.getAgentBuilderContextById(activeAgentId)(getAgentStoreState());
-
-      // Build official tools list (builtin tools + Klavis tools)
-      const toolState = getToolStoreState();
-      const enabledPlugins =
-        agentSelectors.getAgentConfigById(activeAgentId)(getAgentStoreState()).plugins || [];
-
-      const officialTools: OfficialToolItem[] = [];
-
-      // Get builtin tools (excluding Klavis tools)
-      const builtinTools = builtinToolSelectors.metaList(toolState);
-      const klavisIdentifiers = new Set(KLAVIS_SERVER_TYPES.map((t) => t.identifier));
-
-      for (const tool of builtinTools) {
-        // Skip Klavis tools in builtin list (they'll be shown separately)
-        if (klavisIdentifiers.has(tool.identifier)) continue;
-
-        officialTools.push({
-          description: tool.meta?.description,
-          enabled: enabledPlugins.includes(tool.identifier),
-          identifier: tool.identifier,
-          installed: true,
-          name: tool.meta?.title || tool.identifier,
-          type: 'builtin',
-        });
-      }
-
-      // Get Klavis tools (if enabled)
-      const isKlavisEnabled =
-        typeof window !== 'undefined' &&
-        window.global_serverConfigStore?.getState()?.serverConfig?.enableKlavis;
-
-      if (isKlavisEnabled) {
-        const allKlavisServers = klavisStoreSelectors.getServers(toolState);
-
-        for (const klavisType of KLAVIS_SERVER_TYPES) {
-          const server = allKlavisServers.find((s) => s.identifier === klavisType.identifier);
-
-          officialTools.push({
-            description: `LobeHub Mcp Server: ${klavisType.label}`,
-            enabled: enabledPlugins.includes(klavisType.identifier),
-            identifier: klavisType.identifier,
-            installed: !!server,
-            name: klavisType.label,
-            type: 'klavis',
-          });
-        }
-      }
-
-      // Get LobehubSkill providers (if enabled)
-      const isLobehubSkillEnabled =
-        typeof window !== 'undefined' &&
-        window.global_serverConfigStore?.getState()?.serverConfig?.enableLobehubSkill;
-
-      if (isLobehubSkillEnabled) {
-        const allLobehubSkillServers = lobehubSkillStoreSelectors.getServers(toolState);
-
-        for (const provider of LOBEHUB_SKILL_PROVIDERS) {
-          const server = allLobehubSkillServers.find((s) => s.identifier === provider.id);
-
-          officialTools.push({
-            description: `LobeHub Skill Provider: ${provider.label}`,
-            enabled: enabledPlugins.includes(provider.id),
-            identifier: provider.id,
-            installed: !!server,
-            name: provider.label,
-            type: 'lobehub-skill',
-          });
-        }
-      }
-
-      agentBuilderContext = {
-        ...baseContext,
-        officialTools,
-      };
-    }
+    // Which extend params apply, where the reasoning effort comes from,
+    // whether assistant reasoning is replayed, the history window and the
+    // stream flag are decided by the shared rules — the same ones the server
+    // runtime applies — over the browser's stores.
+    const modelParams = await resolveBrowserModelParams({
+      agentId: targetAgentId,
+      chatConfig,
+      groupId,
+      model: payload.model,
+      provider: payload.provider!,
+      searchDecision: searchConfig,
+      subAgentChatConfigOverride: resolvedAgentConfig.subAgentChatConfigOverride,
+      topicId,
+    });
+    const messagesForContext = modelParams.shouldReplayAssistantReasoning
+      ? messages
+      : stripAssistantReasoningForReplay(messages);
 
     // Apply context engineering with preprocessing configuration
     // Note: agentConfig.systemRole is already resolved by resolveAgentConfig for builtin agents
     const modelMessages = await contextEngineering({
-      agentBuilderContext,
       agentId: targetAgentId,
-      enableHistoryCount:
-        chatConfigByIdSelectors.getEnableHistoryCountById(targetAgentId)(getAgentStoreState()),
+      // `agentConfig.plugins` is the raw (pre-filter) field — `plugins` below
+      // is already pinned-only (resolved upstream in agentConfigResolver).
+      autoSkillIds: getAutoPluginIds(agentConfig.plugins),
+      // Apply the executing agent's connector preferences and scope to discovery.
+      disabledPluginIds: [
+        ...getUserDisabledToolIds(agentConfig.plugins, chatConfig),
+        ...getUnavailableBuiltinToolIds(
+          [...getOptedInPluginIds(agentConfig.plugins), ...(enabledToolIds ?? [])],
+          chatConfig,
+          // A running conversation already has a scope-filtered manifest map.
+          discoveryManifests ? [] : runtimeUninstalledBuiltinTools(getToolStoreState()),
+          getBuiltinOverrides(agentConfig.plugins),
+        ),
+        ...resolveAgentConnectorActivation(
+          { id: targetAgentId, chatConfig, plugins: agentConfig.plugins },
+          enabledToolIds,
+        ).offIds,
+      ],
+      // The stored mode passes through: a model without function calling is
+      // not demoted to chat mode here, matching the server runtime.
+      enableAgentMode: modelParams.enableAgentMode,
+      // Use raw chatConfig values, not selectors with business logic that may force false
+      enableHistoryCount: chatConfig.enableHistoryCount,
       enableUserMemories,
       groupId,
-      historyCount:
-        chatConfigByIdSelectors.getHistoryCountById(targetAgentId)(getAgentStoreState()) + 2,
+      additionalContexts,
+      attachmentPreviewFileIds,
+      // History messages + the current turn; unset means no truncation.
+      historyCount: modelParams.historyCount,
       // Page editor context from agent runtime
       initialContext: options?.initialContext,
       inputTemplate: chatConfig.inputTemplate,
+      discoveryExcludedToolIds,
+      discoveryManifests,
       manifests: enabledManifests,
-      messages,
+      messages: messagesForContext,
       model: payload.model,
+      plugins,
       provider: payload.provider!,
       sessionId: options?.trace?.sessionId,
       stepContext: options?.stepContext,
       systemRole: agentConfig.systemRole,
       tools: enabledToolIds,
       topicId,
+      memoryContext: {
+        effort: effectiveMemoryEffort,
+      },
     });
 
-    // ============  3. process extend params   ============ //
-
-    const extendParams = resolveModelExtendParams({
-      chatConfig,
-      model: payload.model,
-      provider: payload.provider!,
-    });
-
-    return this.getChatCompletion(
-      {
+    return {
+      options: { ...options, agentId: targetAgentId, topicId },
+      params: {
         ...params,
-        ...extendParams,
-        enabledSearch: searchConfig.enabledSearch && searchConfig.useModelSearch ? true : undefined,
+        ...modelParams.resolvedExtendParams,
+        // Always present on the browser payload, even when unset.
+        enabledSearch: modelParams.resolvedExtendParams?.enabledSearch,
         messages: modelMessages,
-        // Use the chatConfig from the target agent for streaming preference
-        stream: chatConfig.enableStreaming !== false,
+        stream: modelParams.stream,
         tools,
       },
-      { ...options, agentId: targetAgentId, topicId },
-    );
+      preserveThinking: modelParams.preserveThinkingForPayload,
+      replayAssistantReasoning: modelParams.shouldReplayAssistantReasoning,
+    };
+  };
+
+  createAssistantMessage = async (params: GetChatCompletionPayload, options?: FetchOptions) => {
+    const prepared = await this.buildAssistantMessageContext(params, options);
+
+    return this.getChatCompletion(prepared.params, prepared.options);
   };
 
   createAssistantMessageStream = async ({
@@ -291,6 +316,7 @@ class ChatService {
     onMessageHandle,
     onErrorHandle,
     onFinish,
+    metadata,
     trace,
     historySummary,
     initialContext,
@@ -303,31 +329,33 @@ class ChatService {
       onErrorHandle,
       onFinish,
       onMessageHandle,
+      metadata,
       signal: abortController?.signal,
       stepContext,
-      trace: this.mapTrace(trace, TraceTagMap.Chat),
+      trace: this.mapChatTrace(trace),
     });
   };
 
+  mapChatTrace = (trace?: TracePayload): TracePayload => this.mapTrace(trace, TraceTagMap.Chat);
+
   getChatCompletion = async (params: Partial<ChatStreamPayload>, options?: FetchOptions) => {
-    const { agentId, signal, responseAnimation, topicId } = options ?? {};
+    const { agentId, metadata, operationId, signal, responseAnimation, topicId } = options ?? {};
+    const requestTrigger = metadata?.trigger;
 
     const { provider = ModelProvider.OpenAI, ...res } = params;
 
     // =================== process model =================== //
     // ===================================================== //
     let model = res.model || DEFAULT_AGENT_CONFIG.model;
+    const deploymentName = providersWithDeploymentName.has(provider)
+      ? findDeploymentName(model, provider)
+      : undefined;
+    const shouldUseDeploymentField =
+      (provider === ModelProvider.Azure && isResponsesAPIModel(model)) ||
+      provider === ModelProvider.Spark;
 
-    // if the provider is Azure, get the deployment name as the request model
-    const providersWithDeploymentName = [
-      ModelProvider.Azure,
-      ModelProvider.Volcengine,
-      ModelProvider.AzureAI,
-      ModelProvider.Qwen,
-    ] as string[];
-
-    if (providersWithDeploymentName.includes(provider)) {
-      model = findDeploymentName(model, provider);
+    if (!shouldUseDeploymentField && deploymentName) {
+      model = deploymentName;
     }
 
     // When user explicitly disables Responses API, set apiMode to 'chatCompletion'
@@ -343,6 +371,8 @@ class ChatService {
     const chatConfig = agentChatConfigSelectors.currentChatConfig(getAgentStoreState());
 
     delete (res as any).scope;
+    // Fork flow stores market metadata in agent.params; must not reach OpenAI-compatible / Responses API
+    delete (res as any).forkedFromIdentifier;
 
     const payload = merge(
       {
@@ -350,7 +380,14 @@ class ChatService {
         stream: chatConfig.enableStreaming !== false, // Default to true if not set
         ...DEFAULT_AGENT_CONFIG.params,
       },
-      { ...res, apiMode, model },
+      {
+        ...res,
+        apiMode,
+        ...(shouldUseDeploymentField &&
+          deploymentName &&
+          deploymentName !== model && { deploymentName }),
+        model,
+      },
     );
 
     // Convert null to undefined for model params to prevent sending null values to API
@@ -362,13 +399,17 @@ class ChatService {
     const sdkType = resolveRuntimeProvider(provider);
 
     /**
-     * Use browser agent runtime
+     * A provider only this device reaches: within the LLM relay the server
+     * makes the call and relays it back to this tab (one-shot relay), so the
+     * browser never dials the provider on its own. Outside it, the legacy
+     * browser runtime calls the provider directly.
      */
-    let enableFetchOnClient = isEnableFetchOnClient(provider);
+    const enableFetchOnClient = isEnableFetchOnClient(provider);
+    const relayToThisTab = enableFetchOnClient && oneShotRelay.needsRelay(provider);
 
     let fetcher: typeof fetch | undefined = undefined;
 
-    if (enableFetchOnClient) {
+    if (enableFetchOnClient && !relayToThisTab) {
       /**
        * Notes:
        * 1. Browser agent runtime will skip auth check if a key and endpoint provided by
@@ -377,7 +418,13 @@ class ChatService {
        */
       fetcher = async () => {
         try {
-          return await this.fetchOnClient({ payload, provider, runtimeProvider: sdkType, signal });
+          return await this.fetchOnClient({
+            payload,
+            provider,
+            runtimeProvider: sdkType,
+            signal,
+            topicId,
+          });
         } catch (e) {
           const {
             errorType = ChatErrorType.BadRequest,
@@ -400,11 +447,15 @@ class ChatService {
       headers: {
         'Content-Type': 'application/json',
         ...traceHeader,
-        ...(agentId && { 'x-agent-id': agentId }),
-        ...(topicId && { 'x-topic-id': topicId }),
+        ...(agentId && { [REQUEST_AGENT_ID_HEADER]: agentId }),
+        ...(requestTrigger && { [REQUEST_TRIGGER_HEADER]: requestTrigger }),
+        ...(topicId && { [REQUEST_TOPIC_ID_HEADER]: topicId }),
+        ...(operationId && { [REQUEST_OPERATION_ID_HEADER]: operationId }),
       },
       provider,
     });
+    const { getBusinessTrpcHeaders } = await import('@/business/client/trpc-headers');
+    Object.assign(headers as Record<string, string>, await getBusinessTrpcHeaders());
 
     const { DEFAULT_MODEL_PROVIDER_LIST } = await import('model-bank/modelProviders');
     const providerConfig = DEFAULT_MODEL_PROVIDER_LIST.find((item) => item.id === provider);
@@ -419,52 +470,32 @@ class ChatService {
       responseAnimation,
     ].reduce((acc, cur) => merge(acc, standardizeAnimationStyle(cur)), {});
 
-    return fetchSSE(API_ENDPOINTS.chat(provider), {
-      body: JSON.stringify(payload),
-      fetcher: fetcher,
-      headers,
-      method: 'POST',
-      onAbort: options?.onAbort,
-      onErrorHandle: options?.onErrorHandle,
-      onFinish: options?.onFinish,
-      onMessageHandle: options?.onMessageHandle,
-      responseAnimation: mergedResponseAnimation,
-      signal,
-    });
-  };
-
-  /**
-   * run the plugin api to get result
-   * @param params
-   * @param options
-   */
-  runPluginApi = async (params: PluginRequestPayload, options?: FetchOptions) => {
-    const s = getToolStoreState();
-
-    const settings = pluginSelectors.getPluginSettingsById(params.identifier)(s);
-    const manifest = pluginSelectors.getToolManifestById(params.identifier)(s);
-
-    const traceHeader = createTraceHeader(this.mapTrace(options?.trace, TraceTagMap.ToolCalling));
-
-    const headers = await createHeaderWithAuth({
-      headers: { ...createHeadersWithPluginSettings(settings), ...traceHeader },
-    });
-
-    const gatewayURL = manifest?.gateway ?? API_ENDPOINTS.gateway;
-
-    const res = await fetch(gatewayURL, {
-      body: JSON.stringify({ ...params, manifest }),
-      headers,
-      method: 'POST',
-      signal: options?.signal,
-    });
-
-    if (!res.ok) {
-      throw await getMessageError(res);
-    }
-
-    const text = await res.text();
-    return { text, traceId: getTraceId(res) };
+    return oneShotRelay.run(
+      relayToThisTab ? provider : undefined,
+      (relay) =>
+        fetchSSE(API_ENDPOINTS.chat(provider), {
+          body: JSON.stringify(payload),
+          fetcher,
+          headers: relay ? { ...(headers as Record<string, string>), ...relay.headers } : headers,
+          method: 'POST',
+          onAbort: options?.onAbort,
+          onErrorHandle:
+            relay && options?.onErrorHandle
+              ? (error) => options.onErrorHandle!(toRelayedChatError(error))
+              : options?.onErrorHandle,
+          onFinish: options?.onFinish,
+          onMessageHandle: options?.onMessageHandle,
+          requestContext: {
+            apiMode,
+            fetchOnClient: enableFetchOnClient && !relayToThisTab,
+            model,
+            provider,
+          },
+          responseAnimation: mergedResponseAnimation,
+          signal,
+        }),
+      { signal },
+    );
   };
 
   fetchPresetTaskResult = async ({
@@ -475,6 +506,7 @@ class ChatService {
     onLoadingChange,
     abortController,
     trace,
+    trigger,
   }: FetchAITaskResultParams) => {
     const errorHandle = (error: Error, errorContent?: any) => {
       onLoadingChange?.(false);
@@ -488,24 +520,20 @@ class ChatService {
     onLoadingChange?.(true);
 
     try {
-      const llmMessages = await contextEngineering({
-        messages: params.messages as any,
-        model: params.model!,
-        provider: params.provider!,
-      });
-
-      await this.getChatCompletion(
-        { ...params, messages: llmMessages },
-        {
-          onErrorHandle: (error) => {
-            errorHandle(new Error(error.message), error);
-          },
-          onFinish,
-          onMessageHandle,
-          signal: abortController?.signal,
-          trace: this.mapTrace(trace, TraceTagMap.SystemChain),
+      // A preset task (translate, compress, rewrite, …) carries its own complete
+      // prompt. Running it through the agent context pipeline would mix in the
+      // current agent's identity, workspace and management context, which small
+      // models echo back verbatim.
+      await this.getChatCompletion(params, {
+        metadata: { trigger },
+        onErrorHandle: (error) => {
+          errorHandle(new Error(error.message), error);
         },
-      );
+        onFinish,
+        onMessageHandle,
+        signal: abortController?.signal,
+        trace: this.mapTrace(trace, TraceTagMap.SystemChain),
+      });
 
       onLoadingChange?.(false);
     } catch (e) {
@@ -537,6 +565,7 @@ class ChatService {
     provider: string;
     runtimeProvider: string;
     signal?: AbortSignal;
+    topicId?: string;
   }) => {
     /**
      * if enable login and not signed in, return unauthorized error
@@ -553,7 +582,10 @@ class ChatService {
     });
     const data = params.payload as ChatStreamPayload;
 
-    return agentRuntime.chat(data, { signal: params.signal });
+    return agentRuntime.chat(data, {
+      metadata: { topicId: params.topicId },
+      signal: params.signal,
+    });
   };
 }
 

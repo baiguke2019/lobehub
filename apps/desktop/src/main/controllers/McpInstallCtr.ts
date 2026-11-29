@@ -1,7 +1,7 @@
 import { createLogger } from '@/utils/logger';
 
+import type { McpSchema } from '../types/protocol';
 import { ControllerModule, createProtocolHandler } from '.';
-import { McpSchema } from '../types/protocol';
 
 const logger = createLogger('controllers:McpInstallCtr');
 
@@ -58,6 +58,8 @@ interface McpInstallParams {
  * Responsible for handling MCP plugin installation process
  */
 export default class McpInstallController extends ControllerModule {
+  static override readonly groupName = 'mcpInstall';
+
   /**
    * Handle MCP plugin installation request
    * @param parsedData Parsed protocol data

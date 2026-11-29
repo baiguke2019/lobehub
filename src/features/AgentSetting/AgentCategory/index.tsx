@@ -16,12 +16,12 @@ const AgentCategory = memo<CategoryContentProps>(({ setTab, tab }) => {
   return (
     <Menu
       compact
+      selectable
+      activeKey={tab}
       items={cateItems}
       onClick={({ key }) => {
-        setTab(key as ChatSettingsTabs);
+        setTab(String(key) as ChatSettingsTabs);
       }}
-      selectable
-      selectedKeys={[tab as any]}
     />
   );
 });

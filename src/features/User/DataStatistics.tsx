@@ -1,20 +1,15 @@
 'use client';
 
-import { Flexbox, type FlexboxProps, Tooltip } from '@lobehub/ui';
-import { Badge } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { type FlexboxProps } from '@lobehub/ui';
+import { Badge, createStaticStyles, cssVar, Flexbox, Spin, Tooltip } from '@lobehub/ui';
 import { isUndefined } from 'es-toolkit/compat';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import NeuralNetworkLoading from '@/components/NeuralNetworkLoading';
-import { useClientDataSWR } from '@/libs/swr';
-import { messageService } from '@/services/message';
-import { sessionService } from '@/services/session';
-import { topicService } from '@/services/topic';
 import { useServerConfigStore } from '@/store/serverConfig';
+import { statsActions, statsSelectors, useStatsStore } from '@/store/stats';
+import { densityVars } from '@/styles/densityVars';
 import { formatShortenNumber } from '@/utils/format';
-import { today } from '@/utils/time';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   card: css`
@@ -28,7 +23,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     }
   `,
   count: css`
-    font-size: 16px;
+    font-size: ${densityVars.pageTitleFontSize};
     font-weight: bold;
     line-height: 1.2;
   `,
@@ -44,42 +39,31 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
 const DataStatistics = memo<Omit<FlexboxProps, 'children'>>(({ style, ...rest }) => {
   const mobile = useServerConfigStore((s) => s.isMobile);
-  // sessions
-  const { data: sessions, isLoading: sessionsLoading } = useClientDataSWR('count-sessions', () =>
-    sessionService.countSessions(),
-  );
-  // topics
-  const { data: topics, isLoading: topicsLoading } = useClientDataSWR('count-topics', () =>
-    topicService.countTopics(),
-  );
-  // messages
-  const { data: { messages, messagesToday } = {}, isLoading: messagesLoading } = useClientDataSWR(
-    'count-messages',
-    async () => ({
-      messages: await messageService.countMessages(),
-      messagesToday: await messageService.countMessages({
-        startDate: today().format('YYYY-MM-DD'),
-      }),
-    }),
-  );
+  statsActions.useFetchCount('agents');
+  statsActions.useFetchCount('topics');
+  statsActions.useFetchCount('messages');
+  const agents = useStatsStore(statsSelectors.count('agents'))?.count;
+  const topics = useStatsStore(statsSelectors.count('topics'))?.count;
+  const { count: messages, today: messagesToday } =
+    useStatsStore(statsSelectors.count('messages')) ?? {};
 
   const { t } = useTranslation('common');
 
-  const loading = <NeuralNetworkLoading size={20} />;
+  const loading = <Spin size="middle" />;
 
   const items = [
     {
-      count: sessionsLoading || isUndefined(sessions) ? loading : sessions,
+      count: isUndefined(agents) ? loading : agents,
       key: 'sessions',
       title: t('dataStatistics.sessions'),
     },
     {
-      count: topicsLoading || isUndefined(topics) ? loading : topics,
+      count: isUndefined(topics) ? loading : topics,
       key: 'topics',
       title: t('dataStatistics.topics'),
     },
     {
-      count: messagesLoading || isUndefined(messages) ? loading : messages,
+      count: isUndefined(messages) ? loading : messages,
       countToady: messagesToday,
       key: 'messages',
       title: t('dataStatistics.messages'),
@@ -88,9 +72,9 @@ const DataStatistics = memo<Omit<FlexboxProps, 'children'>>(({ style, ...rest })
 
   return (
     <Flexbox
+      horizontal
       align={'center'}
       gap={4}
-      horizontal
       paddingInline={8}
       style={{ marginBottom: 8, ...style }}
       width={'100%'}
@@ -101,11 +85,11 @@ const DataStatistics = memo<Omit<FlexboxProps, 'children'>>(({ style, ...rest })
           const showBadge = Boolean(item.countToady && item.countToady > 0);
           return (
             <Flexbox
+              horizontal
               align={'center'}
               className={styles.card}
               flex={showBadge && !mobile ? 2 : 1}
               gap={4}
-              horizontal
               justify={'space-between'}
               key={item.key}
             >

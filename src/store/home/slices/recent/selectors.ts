@@ -1,18 +1,28 @@
-import type { HomeStore } from '@/store/home/store';
+import { type HomeStore } from '@/store/home/store';
 
-const recentTopics = (s: HomeStore) => s.recentTopics;
-const recentResources = (s: HomeStore) => s.recentResources;
-const recentPages = (s: HomeStore) => s.recentPages;
+import { type RecentEntityRef, toRecentEntityRef } from './initialState';
+import type { DocsHomeTab } from './projection';
 
-const isRecentTopicsInit = (s: HomeStore) => s.isRecentTopicsInit;
-const isRecentResourcesInit = (s: HomeStore) => s.isRecentResourcesInit;
-const isRecentPagesInit = (s: HomeStore) => s.isRecentPagesInit;
+/** Items of one recents query; `undefined` until it is hydrated or fetched. */
+const query = (queryKey: string) => (s: HomeStore) => s.recentListMap[queryKey];
+
+/**
+ * Whether a recents query has been answered by the server in this session. A
+ * hydrated snapshot may be stale or empty, so "no rows" only means empty once
+ * this is true.
+ */
+const isQueryConfirmed = (queryKey: string) => (s: HomeStore) =>
+  s.recentListReplica.entries[queryKey]?.source === 'server';
+
+const item = (queryKey: string, ref: RecentEntityRef) => (s: HomeStore) =>
+  s.recentListMap[queryKey]?.find((recent) => toRecentEntityRef(recent) === ref);
+
+/** One Docs home tab; `undefined` until hydrated or fetched. */
+const docsHome = (tab: DocsHomeTab) => (s: HomeStore) => s.docsHomeMap[tab];
 
 export const homeRecentSelectors = {
-  isRecentPagesInit,
-  isRecentResourcesInit,
-  isRecentTopicsInit,
-  recentPages,
-  recentResources,
-  recentTopics,
+  docsHome,
+  isQueryConfirmed,
+  item,
+  query,
 };

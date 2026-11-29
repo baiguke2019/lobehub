@@ -1,25 +1,18 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
-import type { PartialDeep } from 'type-fest';
-
 import { lambdaClient } from '@/libs/trpc/client';
-import { type LobeAgentChatConfig, type LobeAgentConfig } from '@/types/agent';
-import { type MetaData } from '@/types/meta';
+import { type LobeAgentConfig } from '@/types/agent';
 import {
-  type ChatSessionList,
   type LobeAgentSession,
   type LobeSessionType,
-  type LobeSessions,
   type SessionGroupItem,
-  type SessionRankItem,
   type UpdateSessionParams,
 } from '@/types/session';
 
+/**
+ * @deprecated Session service is legacy. Use agentService for agent CRUD operations.
+ * Retains session-shell compatibility and independent session-group operations.
+ */
 export class SessionService {
-  hasSessions = async (): Promise<boolean> => {
-    const result = await this.countSessions();
-    return result === 0;
-  };
-
+  /** @deprecated Use agentService.createAgent instead */
   createSession = async (
     type: LobeSessionType,
     data: Partial<LobeAgentSession>,
@@ -30,26 +23,6 @@ export class SessionService {
       session: { ...session, groupId: group },
       type,
     });
-  };
-
-  cloneSession = (id: string, newTitle: string): Promise<string | undefined> => {
-    return lambdaClient.session.cloneSession.mutate({ id, newTitle });
-  };
-
-  getGroupedSessions = (): Promise<ChatSessionList> => {
-    return lambdaClient.session.getGroupedSessions.query();
-  };
-
-  countSessions = async (params?: {
-    endDate?: string;
-    range?: [string, string];
-    startDate?: string;
-  }): Promise<number> => {
-    return lambdaClient.session.countSessions.query(params);
-  };
-
-  rankSessions = async (limit?: number): Promise<SessionRankItem[]> => {
-    return lambdaClient.session.rankSessions.query(limit);
   };
 
   updateSession = (id: string, data: Partial<UpdateSessionParams>) => {
@@ -66,61 +39,24 @@ export class SessionService {
     return lambdaClient.agent.getAgentConfig.query({ sessionId: id });
   };
 
-  updateSessionConfig = (
-    id: string,
-    config: PartialDeep<LobeAgentConfig>,
-    signal?: AbortSignal,
-  ) => {
-    return lambdaClient.session.updateSessionConfig.mutate(
-      { id, value: config },
-      {
-        context: { showNotification: false },
-        signal,
-      },
-    );
-  };
-
-  updateSessionMeta = (id: string, meta: Partial<MetaData>, signal?: AbortSignal) => {
-    return lambdaClient.session.updateSessionConfig.mutate({ id, value: meta }, { signal });
-  };
-
-  updateSessionChatConfig = (
-    id: string,
-    value: Partial<LobeAgentChatConfig>,
-    signal?: AbortSignal,
-  ) => {
-    return lambdaClient.session.updateSessionChatConfig.mutate({ id, value }, { signal });
-  };
-
-  searchSessions = (keywords: string): Promise<LobeSessions> => {
-    return lambdaClient.session.searchSessions.query({ keywords });
-  };
-
-  removeSession = (id: string) => {
-    return lambdaClient.session.removeSession.mutate({ id });
-  };
-
-  removeAllSessions = () => {
-    return lambdaClient.session.removeAllSessions.mutate();
-  };
-
   // ************************************** //
   // ***********  SessionGroup  *********** //
   // ************************************** //
 
-  createSessionGroup = (name: string, sort?: number): Promise<string> => {
-    return lambdaClient.sessionGroup.createSessionGroup.mutate({ name, sort });
+  createSessionGroup = (
+    name: string,
+    sort?: number,
+    visibility?: 'private' | 'public',
+  ): Promise<string> => {
+    return lambdaClient.sessionGroup.createSessionGroup.mutate({ name, sort, visibility });
   };
 
   removeSessionGroup = (id: string, removeChildren?: boolean) => {
     return lambdaClient.sessionGroup.removeSessionGroup.mutate({ id, removeChildren });
   };
 
-  removeSessionGroups = () => {
-    return lambdaClient.sessionGroup.removeAllSessionGroups.mutate();
-  };
-
-  updateSessionGroup = (id: string, value: Partial<SessionGroupItem>) => {
+  /** Rename / reorder only — scope fields are rejected server-side. */
+  updateSessionGroup = (id: string, value: Partial<Pick<SessionGroupItem, 'name' | 'sort'>>) => {
     return lambdaClient.sessionGroup.updateSessionGroup.mutate({ id, value });
   };
 

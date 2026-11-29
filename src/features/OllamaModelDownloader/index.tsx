@@ -1,13 +1,14 @@
 import { Ollama } from '@lobehub/icons';
-import { Alert, Button, Center, Flexbox, Input } from '@lobehub/ui';
-import { Progress } from 'antd';
-import { cssVar } from 'antd-style';
-import { type ReactNode, memo, useCallback, useMemo, useState } from 'react';
+import { Alert, Button, Center, cssVar, Flexbox, Input, Progress } from '@lobehub/ui';
+import { type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import FormAction from '@/components/FormAction';
 import { useActionSWR } from '@/libs/swr';
-import { type ModelProgressInfo, modelsService } from '@/services/models';
+import { ollamaKeys } from '@/libs/swr/keys';
+import { type ModelProgressInfo } from '@/services/models';
+import { modelsService } from '@/services/models';
 import { formatSize } from '@/utils/format';
 
 import { useDownloadMonitor } from './useDownloadMonitor';
@@ -30,7 +31,7 @@ const OllamaModelDownloader = memo<OllamaModelDownloaderProps>(
       return total ? Number(((completed / total) * 100).toFixed(1)) : 0;
     }, [completed, total]);
 
-    // 定义进度回调函数
+    // Define progress callback function
     const handleProgress = useCallback((progress: ModelProgressInfo) => {
       if (progress.completed) setCompleted(progress.completed);
       if (progress.total) setTotal(progress.total);
@@ -41,7 +42,7 @@ const OllamaModelDownloader = memo<OllamaModelDownloaderProps>(
       isValidating: isDownloading,
       error,
     } = useActionSWR(
-      ['ollama.downloadModel', modelToPull],
+      ollamaKeys.downloadModel(modelToPull),
       async () => {
         await modelsService.downloadModel(
           { model: modelToPull, provider: 'ollama' },
@@ -68,24 +69,19 @@ const OllamaModelDownloader = memo<OllamaModelDownloaderProps>(
         >
           {!isDownloading && (
             <Input
+              value={modelToPull}
               onChange={(e) => {
                 setModelToPull(e.target.value);
               }}
-              value={modelToPull}
             />
           )}
         </FormAction>
         {isDownloading && (
           <Flexbox flex={1} gap={8} style={{ maxWidth: 300 }} width={'100%'}>
-            <Progress
-              percent={percent}
-              showInfo
-              strokeColor={cssVar.colorSuccess}
-              trailColor={cssVar.colorSuccessBg}
-            />
+            <Progress showInfo percent={percent} strokeColor={cssVar.colorSuccess} />
             <Flexbox
-              distribution={'space-between'}
               horizontal
+              distribution={'space-between'}
               style={{ color: cssVar.colorTextDescription, fontSize: 12 }}
             >
               <span>
@@ -110,11 +106,11 @@ const OllamaModelDownloader = memo<OllamaModelDownloaderProps>(
           <Button
             block
             loading={isDownloading}
+            style={{ marginTop: 8 }}
+            type={'primary'}
             onClick={() => {
               mutate();
             }}
-            style={{ marginTop: 8 }}
-            type={'primary'}
           >
             {!isDownloading
               ? t('ollama.unlock.confirm')

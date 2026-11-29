@@ -1,27 +1,51 @@
 import { ModelProvider } from 'model-bank';
 
-import {
-  OpenAICompatibleFactoryOptions,
-  createOpenAICompatibleRuntime,
-} from '../../core/openaiCompatibleFactory';
+import type { OpenAICompatibleFactoryOptions } from '../../core/openaiCompatible';
+import { createOpenAICompatibleRuntime } from '../../core/openaiCompatible';
 import { processMultiProviderModelList } from '../../utils/modelParse';
-import { OpenRouterModelCard, OpenRouterReasoning } from './type';
+import type { OpenRouterModelCard, OpenRouterReasoning } from './type';
 
 const formatPrice = (price?: string) => {
   if (price === undefined || price === '-1') return undefined;
   return Number((Number(price) * 1e6).toPrecision(5));
 };
 
+const fetchOpenRouterModels = async (outputModality?: string) => {
+  const url = new URL('https://openrouter.ai/api/v1/models');
+  if (outputModality) url.searchParams.set('output_modalities', outputModality);
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    throw new Error(`OpenRouter models API request failed with status ${response.status}`);
+  }
+
+  const data = (await response.json()) as { data: OpenRouterModelCard[] };
+  return data.data;
+};
+
 export const params = {
   baseURL: 'https://openrouter.ai/api/v1',
   chatCompletion: {
     handlePayload: (payload) => {
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { reasoning_effort, thinking, reasoning: _reasoning, thinkingLevel, ...rest } = payload;
+      const {
+        reasoning_effort,
+        thinking,
+        reasoning: _reasoning,
+        thinkingLevel,
+        imageAspectRatio,
+        imageResolution,
+        model,
+        ...rest
+      } = payload;
 
       let reasoning: OpenRouterReasoning | undefined;
 
-      if (thinking?.type || thinking?.budget_tokens !== undefined || reasoning_effort || thinkingLevel) {
+      if (
+        thinking?.type ||
+        thinking?.budget_tokens !== undefined ||
+        reasoning_effort ||
+        thinkingLevel
+      ) {
         if (thinking?.type === 'disabled') {
           reasoning = { enabled: false };
         } else if (thinking?.budget_tokens !== undefined) {
@@ -30,14 +54,42 @@ export const params = {
           };
         } else if (reasoning_effort) {
           reasoning = { effort: reasoning_effort };
-        }
-        else if (thinkingLevel) {
+        } else if (thinkingLevel) {
           reasoning = { effort: thinkingLevel };
         }
       }
 
+      // Add modalities and image_config for image generation models
+      const isImageModel = model.includes('-image') || model.includes('flux');
+      const modalities =
+        (payload as any).modalities ?? (isImageModel ? ['image', 'text'] : undefined);
+
+      // Map imageResolution to image_size: '512' → '0.5K', others pass through.
+      // OpenRouter's image_size field expects '0.5K' for 512px output; the rest
+      // ('1K'/'2K'/'4K') are passed through verbatim.
+      const imageSizeValue = imageResolution
+        ? imageResolution === '512'
+          ? '0.5K'
+          : imageResolution
+        : undefined;
+
+      // 'auto' means use model default — omit the parameter
+      const aspectRatioValue =
+        imageAspectRatio && imageAspectRatio !== 'auto' ? imageAspectRatio : undefined;
+
+      const image_config =
+        (payload as any).image_config ??
+        (isImageModel && (aspectRatioValue || imageSizeValue)
+          ? {
+              ...(aspectRatioValue && { aspect_ratio: aspectRatioValue }),
+              ...(imageSizeValue && { image_size: imageSizeValue }),
+            }
+          : undefined);
+
       return {
         ...rest,
+        ...(image_config && { image_config }),
+        ...(modalities && { modalities }),
         model: payload.enabledSearch ? `${payload.model}:online` : payload.model,
         ...(reasoning && { reasoning }),
         stream: payload.stream ?? true,
@@ -45,35 +97,47 @@ export const params = {
     },
   },
   constructorOptions: {
+    // App attribution for OpenRouter rankings: https://openrouter.ai/docs/app-attribution
+    // Categories accept at most 2 recognized values per request and cannot be removed once merged.
     defaultHeaders: {
       'HTTP-Referer': 'https://lobehub.com',
-      'X-Title': 'LobeHub',
+      'X-OpenRouter-Categories': 'personal-agent,general-chat',
+      'X-OpenRouter-Title': 'LobeHub',
     },
   },
   debug: {
     chatCompletion: () => process.env.DEBUG_OPENROUTER_CHAT_COMPLETION === '1',
   },
+  decide: { path: '/systemone', protocol: 'systemone' },
   models: async () => {
-    let modelList: OpenRouterModelCard[] = [];
+    // The default listing omits decision models; they are only returned when filtering by
+    // their output modality, so fetch both lists.
+    const [modelList, decisionModelList] = await Promise.all([
+      fetchOpenRouterModels(),
+      fetchOpenRouterModels('decisions').catch((error) => {
+        console.error('[OpenRouter] Failed to fetch decision models:', error);
+        return [];
+      }),
+    ]);
 
-    try {
-      const response = await fetch('https://openrouter.ai/api/v1/models');
-      if (response.ok) {
-        const data = await response.json();
-        modelList = data['data'];
-      }
-    } catch (error) {
-      console.error('Failed to fetch OpenRouter frontend models:', error);
-      return [];
-    }
+    const decisionModels = decisionModelList.map((model) => ({
+      contextWindowTokens: model.top_provider?.context_length || model.context_length,
+      description: model.description,
+      displayName: model.name,
+      id: model.id,
+      // Decision models bill input tokens only.
+      pricing: { input: formatPrice(model.pricing.prompt) },
+      releasedAt: new Date(model.created * 1000).toISOString().split('T')[0],
+      type: 'decision' as const,
+    }));
 
-    // 处理前端获取的模型信息，转换为标准格式
+    // Process the model info fetched from the frontend and convert to standard format
     const formattedModels = modelList.map((model) => {
       const { top_provider, architecture, pricing, supported_parameters } = model;
 
       const inputModalities = architecture.input_modalities || [];
 
-      // 处理 name，默认去除冒号及其前面的内容
+      // Process the name, by default strip the colon and everything before it
       let displayName = model.name;
       const colonIndex = displayName.indexOf(':');
       if (colonIndex !== -1) {
@@ -129,7 +193,12 @@ export const params = {
           if (model.description && model.description.includes('`reasoning` `enabled`')) {
             extendParams.push('enableReasoning');
           }
-          if (hasReasoning && model.id.includes('gpt-5.2')) {
+          if (
+            hasReasoning &&
+            (model.id.includes('gpt-5.2') ||
+              model.id.includes('gpt-5.4') ||
+              model.id.includes('gpt-5.5'))
+          ) {
             extendParams.push('gpt5_2ReasoningEffort', 'textVerbosity');
           } else if (hasReasoning && model.id.includes('gpt-5.1')) {
             extendParams.push('gpt5_1ReasoningEffort', 'textVerbosity');
@@ -158,7 +227,10 @@ export const params = {
       };
     });
 
-    return await processMultiProviderModelList(formattedModels, 'openrouter');
+    return await processMultiProviderModelList(
+      [...formattedModels, ...decisionModels],
+      'openrouter',
+    );
   },
   provider: ModelProvider.OpenRouter,
 } satisfies OpenAICompatibleFactoryOptions;

@@ -1,9 +1,9 @@
-import type {
-  ChatMessageExtra,
-  ChatToolPayload,
-  CreateMessageParams,
-  MessagePluginItem,
-  UIChatMessage,
+import {
+  type ChatMessageExtra,
+  type ChatToolPayload,
+  type CreateMessageParams,
+  type MessagePluginItem,
+  type UIChatMessage,
 } from '@lobechat/types';
 import isEqual from 'fast-deep-equal';
 import { produce } from 'immer';
@@ -183,6 +183,7 @@ export const messagesReducer = (
 
       return produce(state, (draft) => {
         draft[index].plugin = merge(draft[index].plugin, value);
+        if (value.error !== undefined) draft[index].pluginError = value.error;
         draft[index].updatedAt = Date.now();
       });
     }
@@ -314,7 +315,7 @@ export const messagesReducer = (
     }
 
     default: {
-      throw new Error('未实现的 dispatch type，请检查 reducer');
+      throw new Error('Unimplemented dispatch type, check reducer');
     }
   }
 };

@@ -1,53 +1,26 @@
-import { DropdownMenu, type DropdownMenuCheckboxItem } from '@lobehub/ui';
-import { ArrowDownAZ } from 'lucide-react';
-import { memo, useMemo } from 'react';
-import { useTranslation } from 'react-i18next';
+import { ActionIcon, type DropdownItem, DropdownMenu, Icon } from '@lobehub/ui';
+import { Check, ListFilter } from 'lucide-react';
+import { memo } from 'react';
 
-import { useResourceManagerStore } from '@/app/[variants]/(main)/resource/features/store';
-
-import ActionIconWithChevron from './ActionIconWithChevron';
+import { useSortDropdown } from './useSortDropdown';
 
 const SortDropdown = memo(() => {
-  const { t } = useTranslation('components');
-  const sorter = useResourceManagerStore((s) => s.sorter);
-  const setSorter = useResourceManagerStore((s) => s.setSorter);
+  const { currentSortLabel, menuItems } = useSortDropdown();
+  const items = menuItems.map<DropdownItem>((item) => {
+    if (item.type === 'divider') return item;
 
-  const sortOptions = useMemo(
-    () => [
-      { key: 'name', label: t('FileManager.sort.name') },
-      { key: 'createdAt', label: t('FileManager.sort.dateAdded') },
-      { key: 'size', label: t('FileManager.sort.size') },
-    ],
-    [t],
-  );
-
-  const selectedKey = sorter || 'createdAt';
-
-  const menuItems = useMemo<DropdownMenuCheckboxItem[]>(
-    () =>
-      sortOptions.map(
-        (option): DropdownMenuCheckboxItem => ({
-          checked: option.key === selectedKey,
-          closeOnClick: true,
-          key: option.key,
-          label: option.label,
-          onCheckedChange: (checked: boolean) => {
-            if (checked) {
-              setSorter(option.key as 'name' | 'createdAt' | 'size');
-            }
-          },
-          type: 'checkbox',
-        }),
-      ),
-    [selectedKey, setSorter, sortOptions],
-  );
-
-  const currentSortLabel =
-    sortOptions.find((option) => option.key === sorter)?.label || t('FileManager.sort.dateAdded');
+    return {
+      ...item,
+      children: item.children.map(({ checked, ...props }) => ({
+        ...props,
+        icon: checked ? <Icon icon={Check} /> : <div />,
+      })),
+    };
+  });
 
   return (
-    <DropdownMenu items={menuItems}>
-      <ActionIconWithChevron icon={ArrowDownAZ} title={currentSortLabel} />
+    <DropdownMenu items={items}>
+      <ActionIcon icon={ListFilter} size={'small'} title={currentSortLabel} />
     </DropdownMenu>
   );
 });

@@ -2,17 +2,14 @@
 
 import type { BuiltinRenderProps } from '@lobechat/types';
 import { Block, Flexbox, Highlighter } from '@lobehub/ui';
-import { createStaticStyles } from 'antd-style';
+import * as stylex from '@stylexjs/stylex';
 import { memo } from 'react';
 
-import { type ExecuteCodeState } from '../../../types';
+import type { ExecuteCodeState } from '../../../types';
 
-const styles = createStaticStyles(({ css }) => ({
-  container: css`
-    overflow: hidden;
-    padding-inline: 8px 0;
-  `,
-}));
+const styles = stylex.create({
+  container: { overflow: 'hidden', paddingInlineStart: '8px', paddingInlineEnd: '0' },
+});
 
 interface ExecuteCodeParams {
   code: string;
@@ -24,30 +21,30 @@ const ExecuteCode = memo<BuiltinRenderProps<ExecuteCodeParams, ExecuteCodeState>
     const language = args.language || 'python';
 
     return (
-      <Flexbox className={styles.container} gap={8}>
+      <Flexbox className={stylex.props(styles.container).className} gap={8}>
         <Block gap={8} padding={8} variant={'outlined'}>
           <Highlighter
+            wrap
             language={language}
             showLanguage={false}
             style={{ maxHeight: 200, overflow: 'auto', paddingInline: 8 }}
             variant={'borderless'}
-            wrap
           >
             {args.code}
           </Highlighter>
           {pluginState?.output && (
             <Highlighter
+              wrap
               language={'text'}
               showLanguage={false}
               style={{ maxHeight: 200, overflow: 'auto', paddingInline: 8 }}
               variant={'filled'}
-              wrap
             >
               {pluginState.output}
             </Highlighter>
           )}
           {pluginState?.stderr && (
-            <Highlighter language={'text'} showLanguage={false} variant={'filled'} wrap>
+            <Highlighter wrap language={'text'} showLanguage={false} variant={'filled'}>
               {pluginState.stderr}
             </Highlighter>
           )}

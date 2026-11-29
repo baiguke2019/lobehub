@@ -1,22 +1,21 @@
 import { type DocumentType } from '@lobechat/builtin-tool-notebook';
+import type { AGENT_PLAN_FILE_TYPE } from '@lobechat/const';
 import { type DocumentItem } from '@lobechat/database/schemas';
 import { type NotebookDocument } from '@lobechat/types';
-import isEqual from 'fast-deep-equal';
-import { type SWRResponse, mutate } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
 
-import { useClientDataSWR } from '@/libs/swr';
+import { createReplicaSlice, recordLens, type ReplicaSyncResult } from '@/libs/replica';
+import { invalidateDocumentMutation } from '@/services/document/invalidation';
 import { notebookService } from '@/services/notebook';
 import { useChatStore } from '@/store/chat';
+import { type StoreSetter } from '@/store/types';
 import { setNamespace } from '@/utils/storeDebug';
 
-import type { NotebookStore } from './store';
+import { notebookDocumentsResource } from './projection';
+import { type NotebookStore } from './store';
 
 const n = setNamespace('notebook');
 
-const SWR_USE_FETCH_NOTEBOOK_DOCUMENTS = 'SWR_USE_FETCH_NOTEBOOK_DOCUMENTS';
-
-type ExtendedDocumentType = DocumentType | 'agent/plan';
+type ExtendedDocumentType = DocumentType | typeof AGENT_PLAN_FILE_TYPE;
 
 interface CreateDocumentParams {
   content: string;
@@ -35,33 +34,40 @@ interface UpdateDocumentParams {
   title?: string;
 }
 
-export interface NotebookAction {
-  createDocument: (params: CreateDocumentParams) => Promise<DocumentItem>;
-  deleteDocument: (id: string, topicId: string) => Promise<void>;
-  refreshDocuments: (topicId: string) => Promise<void>;
-  updateDocument: (
-    params: UpdateDocumentParams,
-    topicId: string,
-  ) => Promise<DocumentItem | undefined>;
-  useFetchDocuments: (topicId: string | undefined) => SWRResponse<NotebookDocument[]>;
-}
+type Setter = StoreSetter<NotebookStore>;
+export const createNotebookAction = (set: Setter, get: () => NotebookStore, _api?: unknown) =>
+  new NotebookActionImpl(set, get, _api);
 
-export const createNotebookAction: StateCreator<
-  NotebookStore,
-  [['zustand/devtools', never]],
-  [],
-  NotebookAction
-> = (set, get) => ({
-  createDocument: async (params) => {
+export class NotebookActionImpl {
+  /** One topic's documents, persisted per `topicId` (`notebookMap`). */
+  readonly #documents;
+
+  constructor(set: Setter, get: () => NotebookStore, _api?: unknown) {
+    void _api;
+    this.#documents = createReplicaSlice(notebookDocumentsResource, {
+      actionPrefix: n('notebookDocuments'),
+      fetcher: (topicId) =>
+        notebookService.listDocuments({ topicId }).then((result) => result.data),
+      get,
+      set,
+      stateKey: 'notebookDocumentsReplica',
+      view: recordLens<NotebookStore, NotebookDocument[]>('notebookMap'),
+    });
+  }
+
+  createDocument = async (params: CreateDocumentParams): Promise<DocumentItem> => {
     const document = await notebookService.createDocument(params);
 
-    // Refresh the documents list
-    await mutate([SWR_USE_FETCH_NOTEBOOK_DOCUMENTS, params.topicId]);
+    await invalidateDocumentMutation({
+      cause: 'notebook',
+      documentId: document.id,
+      topicId: params.topicId,
+    });
 
     return document;
-  },
+  };
 
-  deleteDocument: async (id, topicId) => {
+  deleteDocument = async (id: string, topicId: string): Promise<void> => {
     // If the deleted document is currently open, close it
     const portalDocumentId = useChatStore.getState().portalDocumentId;
     if (portalDocumentId === id) {
@@ -71,51 +77,36 @@ export const createNotebookAction: StateCreator<
     // Call API to delete
     await notebookService.deleteDocument(id);
 
-    // Refresh the documents list
-    await mutate([SWR_USE_FETCH_NOTEBOOK_DOCUMENTS, topicId]);
-  },
+    await invalidateDocumentMutation({ cause: 'notebook', documentId: id, topicId });
+  };
 
-  refreshDocuments: async (topicId) => {
-    await mutate([SWR_USE_FETCH_NOTEBOOK_DOCUMENTS, topicId]);
-  },
+  /**
+   * Force a fresh sync of one topic's documents (or every loaded topic). The
+   * list is read through `notebookSelectors`; this only schedules the network
+   * round-trip, so the caller never touches the replica directly.
+   */
+  refreshDocuments = async (topicId: string): Promise<void> => {
+    await this.#documents.revalidate(topicId);
+  };
 
-  updateDocument: async (params, topicId) => {
+  updateDocument = async (
+    params: UpdateDocumentParams,
+    topicId: string,
+  ): Promise<DocumentItem | undefined> => {
     const document = await notebookService.updateDocument(params);
 
-    // Refresh the documents list
-    await mutate([SWR_USE_FETCH_NOTEBOOK_DOCUMENTS, topicId]);
+    await invalidateDocumentMutation({ cause: 'notebook', documentId: params.id, topicId });
 
     return document;
-  },
+  };
 
-  useFetchDocuments: (topicId) => {
-    return useClientDataSWR<NotebookDocument[]>(
-      topicId ? [SWR_USE_FETCH_NOTEBOOK_DOCUMENTS, topicId] : null,
-      async () => {
-        if (!topicId) return [];
+  /**
+   * Fetch orchestration for one topic: the persisted copy paints the first
+   * frame and the network only confirms. Read the documents with
+   * `notebookSelectors`, not from the return value.
+   */
+  useFetchDocuments = (topicId: string | undefined): ReplicaSyncResult =>
+    this.#documents.useSync(topicId ?? null, { revalidateOnFocus: false });
+}
 
-        const result = await notebookService.listDocuments({ topicId });
-
-        return result.data;
-      },
-      {
-        onSuccess: (documents) => {
-          if (!topicId) return;
-
-          const currentDocuments = get().notebookMap[topicId];
-
-          // Skip update if data is the same
-          if (currentDocuments && isEqual(documents, currentDocuments)) return;
-
-          set(
-            {
-              notebookMap: { ...get().notebookMap, [topicId]: documents },
-            },
-            false,
-            n('useFetchDocuments(onSuccess)', { topicId }),
-          );
-        },
-      },
-    );
-  },
-});
+export type NotebookAction = Pick<NotebookActionImpl, keyof NotebookActionImpl>;

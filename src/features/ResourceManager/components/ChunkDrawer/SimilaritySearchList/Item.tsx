@@ -1,12 +1,12 @@
-import { Flexbox, Tag } from '@lobehub/ui';
-import { createStaticStyles, cx } from 'antd-style';
+import { createStaticStyles, cx, Flexbox, Tag } from '@lobehub/ui';
 import { memo, useMemo } from 'react';
 
+import { densityVars } from '@/styles/densityVars';
 import { type SemanticSearchChunk } from '@/types/chunk';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   container: css`
-    padding-block: 12px;
+    padding-block: ${densityVars.contentGap};
     padding-inline: 8px;
     border-block-end: 1px solid ${cssVar.colorBorderSecondary};
     border-radius: 4px;
@@ -20,7 +20,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     color: ${cssVar.colorTextDescription};
   `,
   text: css`
-    font-size: 14px;
+    font-size: ${densityVars.fontSize};
     line-height: 24px;
   `,
   title: css`
@@ -48,7 +48,7 @@ const SearchItem = memo<ChunkItemProps>(({ text, pageNumber, type, similarity })
     <Flexbox className={cx(styles.container, typeClassName)} gap={8}>
       {text}
 
-      <Flexbox align={'center'} distribution={'space-between'} horizontal>
+      <Flexbox horizontal align={'center'} distribution={'space-between'}>
         <Tag variant={'filled'}>{similarity.toFixed(2)}</Tag>
         <Flexbox className={styles.pageNumber}>第 {pageNumber} 页</Flexbox>
       </Flexbox>

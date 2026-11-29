@@ -1,21 +1,11 @@
-import { LobeSelect, type LobeSelectProps, TooltipGroup } from '@lobehub/ui';
-import { createStaticStyles } from 'antd-style';
-import { type ReactNode, memo, useMemo } from 'react';
+import { Select, type SelectProps, TooltipGroup } from '@lobehub/ui';
+import { type ReactNode } from 'react';
+import { memo, useMemo } from 'react';
 
 import { ModelItemRender, ProviderItemRender } from '@/components/ModelSelect';
-import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
+import { useSelectableChatModels } from '@/hooks/useSelectableChatModels';
 import { type WorkingModel } from '@/types/agent';
 import { type EnabledProviderWithModels } from '@/types/aiProvider';
-
-const prefixCls = 'ant';
-
-const styles = createStaticStyles(({ css }) => ({
-  select: css`
-    &.${prefixCls}-select-dropdown .${prefixCls}-select-item-option-grouped {
-      padding-inline-start: 12px;
-    }
-  `,
-}));
 
 interface ModelOption {
   label: ReactNode;
@@ -23,16 +13,16 @@ interface ModelOption {
   value: string;
 }
 
-interface ModelSelectProps extends Omit<LobeSelectProps, 'onChange' | 'value'> {
+interface ModelSelectProps extends Omit<SelectProps, 'onChange' | 'value'> {
   onChange?: (props: WorkingModel) => void;
   showAbility?: boolean;
   value?: WorkingModel;
 }
 
 const ModelSelect = memo<ModelSelectProps>(({ value, onChange, ...rest }) => {
-  const enabledList = useEnabledChatModels();
+  const enabledList = useSelectableChatModels();
 
-  const options = useMemo<LobeSelectProps['options']>(() => {
+  const options = useMemo<SelectProps['options']>(() => {
     const getChatModels = (provider: EnabledProviderWithModels) =>
       provider.children
         .filter((model) => !!model.abilities.functionCall)
@@ -69,16 +59,16 @@ const ModelSelect = memo<ModelSelectProps>(({ value, onChange, ...rest }) => {
 
   return (
     <TooltipGroup>
-      <LobeSelect
-        onChange={(value, option) => {
-          const model = value.split('/').slice(1).join('/');
-          onChange?.({ model, provider: (option as unknown as ModelOption).provider });
-        }}
+      <Select
         options={options}
-        popupClassName={styles.select}
         popupMatchSelectWidth={false}
         value={`${value?.provider}/${value?.model}`}
         variant={'filled'}
+        onChange={(value, option) => {
+          if (!value) return;
+          const model = (value as string).split('/').slice(1).join('/');
+          onChange?.({ model, provider: (option as unknown as ModelOption).provider });
+        }}
         {...rest}
       />
     </TooltipGroup>

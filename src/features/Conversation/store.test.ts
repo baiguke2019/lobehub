@@ -1,13 +1,16 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useChatStore } from '@/store/chat';
+
 import { createStore } from './store';
-import type { ConversationContext, ConversationHooks } from './types';
+import { type ConversationContext, type ConversationHooks } from './types';
 
 // Mock dependencies
 vi.mock('@/store/chat', () => ({
   useChatStore: {
     getState: vi.fn(() => ({
+      dbMessagesMap: {},
       messagesMap: {},
       operations: {},
       optimisticCreateMessage: vi.fn(),
@@ -36,10 +39,10 @@ vi.mock('@/store/chat', () => ({
       replaceMessages: vi.fn(),
       internal_dispatchMessage: vi.fn(),
       internal_dispatchTopic: vi.fn(),
-      internal_execAgentRuntime: vi.fn(),
+      executeClientAgent: vi.fn(),
+      sendMessage: vi.fn(),
       switchTopic: vi.fn(),
       summaryTopicTitle: vi.fn(),
-      internal_updateTopicLoading: vi.fn(),
     })),
     setState: vi.fn(),
   },
@@ -56,10 +59,7 @@ vi.mock('@/store/agent', () => ({
 
 vi.mock('@/store/agent/selectors', () => ({
   agentChatConfigSelectors: {
-    currentChatConfig: vi.fn(() => ({
-      enableAutoCreateTopic: false,
-      autoCreateTopicThreshold: 5,
-    })),
+    currentChatConfig: vi.fn(() => ({})),
   },
   agentSelectors: {
     currentAgentConfig: vi.fn(() => ({ model: 'gpt-4', provider: 'openai' })),
@@ -103,6 +103,26 @@ vi.mock('@/store/chat/utils/messageMapKey', () => ({
   messageMapKey: vi.fn((sessionId, topicId) => `${sessionId}-${topicId ?? ''}`),
 }));
 
+const newConversationContext = (): ConversationContext => ({
+  agentId: 'session-1',
+  topicId: null,
+  threadId: null,
+});
+
+const groupConversationContext = (): ConversationContext => ({
+  agentId: 'agent-1',
+  groupId: 'group-1',
+  topicId: 'topic-1',
+  threadId: null,
+  scope: 'group',
+});
+
+const topicConversationContext = (): ConversationContext => ({
+  agentId: 'session-1',
+  topicId: 'topic-1',
+  threadId: null,
+});
+
 describe('ConversationStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,11 +134,7 @@ describe('ConversationStore', () => {
 
   describe('createStore', () => {
     it('should create a store with correct initial state', () => {
-      const context: ConversationContext = {
-        agentId: 'session-1',
-        topicId: 'topic-1',
-        threadId: null,
-      };
+      const context: ConversationContext = topicConversationContext();
 
       const store = createStore({ context });
       const state = store.getState();
@@ -130,11 +146,7 @@ describe('ConversationStore', () => {
     });
 
     it('should create store with custom hooks', () => {
-      const context: ConversationContext = {
-        agentId: 'session-1',
-        topicId: null,
-        threadId: null,
-      };
+      const context: ConversationContext = newConversationContext();
 
       const hooks: ConversationHooks = {
         onBeforeSendMessage: vi.fn(),
@@ -163,13 +175,7 @@ describe('ConversationStore', () => {
     });
 
     it('should create store with group scope context', () => {
-      const context: ConversationContext = {
-        agentId: 'agent-1',
-        groupId: 'group-1',
-        topicId: 'topic-1',
-        threadId: null,
-        scope: 'group',
-      };
+      const context: ConversationContext = groupConversationContext();
 
       const store = createStore({ context });
       const state = store.getState();
@@ -198,13 +204,42 @@ describe('ConversationStore', () => {
   });
 
   describe('UI Actions', () => {
+    describe('fillInputMessage', () => {
+      it('should replace the composer content and focus the editor', () => {
+        const context: ConversationContext = newConversationContext();
+        const editor = {
+          focus: vi.fn(),
+          setDocument: vi.fn(),
+        };
+        const store = createStore({ context });
+
+        act(() => {
+          store.getState().setEditor(editor);
+          store.getState().updateInputMessage('Existing draft');
+          store.getState().fillInputMessage('Editable opening question');
+        });
+
+        expect(store.getState().inputMessage).toBe('Editable opening question');
+        expect(editor.setDocument).toHaveBeenNthCalledWith(1, 'text', '');
+        expect(editor.setDocument).toHaveBeenNthCalledWith(2, 'text', 'Editable opening question');
+        expect(editor.focus).toHaveBeenCalledOnce();
+      });
+
+      it('should update the input state before the editor is ready', () => {
+        const context: ConversationContext = newConversationContext();
+        const store = createStore({ context });
+
+        act(() => {
+          store.getState().fillInputMessage('Editable opening question');
+        });
+
+        expect(store.getState().inputMessage).toBe('Editable opening question');
+      });
+    });
+
     describe('updateInputMessage', () => {
       it('should update input message', () => {
-        const context: ConversationContext = {
-          agentId: 'session-1',
-          topicId: null,
-          threadId: null,
-        };
+        const context: ConversationContext = newConversationContext();
 
         const store = createStore({ context });
 
@@ -216,11 +251,7 @@ describe('ConversationStore', () => {
       });
 
       it('should handle empty message', () => {
-        const context: ConversationContext = {
-          agentId: 'session-1',
-          topicId: null,
-          threadId: null,
-        };
+        const context: ConversationContext = newConversationContext();
 
         const store = createStore({ context });
 
@@ -235,11 +266,7 @@ describe('ConversationStore', () => {
 
     describe('setEditor', () => {
       it('should set editor instance', () => {
-        const context: ConversationContext = {
-          agentId: 'session-1',
-          topicId: null,
-          threadId: null,
-        };
+        const context: ConversationContext = newConversationContext();
 
         const store = createStore({ context });
         const mockEditor = { getJSONState: vi.fn() };
@@ -252,11 +279,7 @@ describe('ConversationStore', () => {
       });
 
       it('should allow setting editor to null', () => {
-        const context: ConversationContext = {
-          agentId: 'session-1',
-          topicId: null,
-          threadId: null,
-        };
+        const context: ConversationContext = newConversationContext();
 
         const store = createStore({ context });
         const mockEditor = { getJSONState: vi.fn() };
@@ -272,11 +295,7 @@ describe('ConversationStore', () => {
 
     describe('cleanupInput', () => {
       it('should reset input state on cleanupInput', () => {
-        const context: ConversationContext = {
-          agentId: 'session-1',
-          topicId: null,
-          threadId: null,
-        };
+        const context: ConversationContext = newConversationContext();
 
         const store = createStore({ context });
         const mockEditor = { getJSONState: vi.fn() };
@@ -297,15 +316,117 @@ describe('ConversationStore', () => {
         expect(store.getState().editor).toBeNull();
       });
     });
+
+    describe('sendMessage', () => {
+      it('should preserve draft typed during pending send after streaming completes', async () => {
+        const context: ConversationContext = topicConversationContext();
+
+        let resolveSend: (value: {
+          assistantMessageId: string;
+          createdThreadId?: string;
+          userMessageId: string;
+        }) => void;
+        const pendingSend = new Promise<{
+          assistantMessageId: string;
+          createdThreadId?: string;
+          userMessageId: string;
+        }>((resolve) => {
+          resolveSend = resolve;
+        });
+
+        vi.mocked(useChatStore.getState).mockReturnValue({
+          ...useChatStore.getState(),
+          sendMessage: vi.fn(() => pendingSend),
+        } as any);
+
+        const store = createStore({ context });
+
+        act(() => {
+          store.getState().updateInputMessage('first message');
+        });
+
+        let sendPromise: Promise<void>;
+        act(() => {
+          sendPromise = store.getState().sendMessage({ message: 'first message' } as any);
+        });
+
+        expect(store.getState().inputMessage).toBe('');
+
+        act(() => {
+          store.getState().updateInputMessage('draft during streaming');
+        });
+
+        expect(store.getState().inputMessage).toBe('draft during streaming');
+
+        resolveSend!({
+          assistantMessageId: 'assistant-1',
+          userMessageId: 'user-1',
+        });
+
+        await act(async () => {
+          await sendPromise;
+        });
+
+        expect(store.getState().inputMessage).toBe('draft during streaming');
+      });
+
+      it('should filter local-only messages before forwarding to ChatStore.sendMessage', async () => {
+        const context: ConversationContext = topicConversationContext();
+        const chatStoreState = useChatStore.getState();
+        const sendMessageSpy = vi.fn().mockResolvedValue({
+          assistantMessageId: 'assistant-1',
+          userMessageId: 'user-1',
+        });
+
+        vi.mocked(useChatStore.getState).mockReturnValue({
+          ...chatStoreState,
+          sendMessage: sendMessageSpy,
+        } as any);
+
+        const store = createStore({ context });
+
+        act(() => {
+          store.setState({
+            displayMessages: [
+              {
+                content: 'Local welcome',
+                createdAt: 1,
+                id: 'local-msg',
+                metadata: { scope: '__internal_local__' },
+                role: 'assistant',
+                updatedAt: 1,
+              },
+              {
+                content: 'Real assistant',
+                createdAt: 2,
+                id: 'assistant-msg',
+                role: 'assistant',
+                updatedAt: 2,
+              },
+            ],
+          });
+        });
+
+        await act(async () => {
+          await store.getState().sendMessage({ message: 'hello' } as any);
+        });
+
+        expect(sendMessageSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: [
+              expect.objectContaining({
+                id: 'assistant-msg',
+              }),
+            ],
+          }),
+        );
+      });
+    });
   });
 
   describe('Store Isolation', () => {
     it('should create independent store instances', () => {
-      const context1: ConversationContext = {
-        agentId: 'session-1',
-        topicId: null,
-        threadId: null,
-      };
+      const context1: ConversationContext = newConversationContext();
 
       const context2: ConversationContext = {
         agentId: 'session-2',
@@ -335,13 +456,7 @@ describe('ConversationStore', () => {
         scope: 'main',
       };
 
-      const groupContext: ConversationContext = {
-        agentId: 'agent-1',
-        groupId: 'group-1',
-        topicId: 'topic-1',
-        threadId: null,
-        scope: 'group',
-      };
+      const groupContext: ConversationContext = groupConversationContext();
 
       const store1 = createStore({ context: mainContext });
       const store2 = createStore({ context: groupContext });
@@ -359,13 +474,7 @@ describe('ConversationStore', () => {
     });
 
     it('should isolate group and group_agent stores', () => {
-      const groupContext: ConversationContext = {
-        agentId: 'agent-1',
-        groupId: 'group-1',
-        topicId: 'topic-1',
-        threadId: null,
-        scope: 'group',
-      };
+      const groupContext: ConversationContext = groupConversationContext();
 
       const groupAgentContext: ConversationContext = {
         agentId: 'agent-1',

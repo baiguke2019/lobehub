@@ -1,7 +1,6 @@
 'use client';
 
-import { Center } from '@lobehub/ui';
-import { createStaticStyles } from 'antd-style';
+import { Center, createStaticStyles } from '@lobehub/ui';
 import { memo } from 'react';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
@@ -19,7 +18,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     box-shadow: ${cssVar.boxShadowTertiary};
 
     &::-webkit-media-controls-panel {
-      background: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 30%) 100%);
+      background: linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 30%) 100%);
     }
 
     &:focus {
@@ -39,7 +38,7 @@ const VideoViewer = memo<VideoViewerProps>(({ url }) => {
 
   return (
     <Center className={styles.container} height={'100%'} width={'100%'}>
-      <video className={styles.video} controls height={'100%'} src={url} width={'100%'} />
+      <video controls className={styles.video} height={'100%'} src={url} width={'100%'} />
     </Center>
   );
 });

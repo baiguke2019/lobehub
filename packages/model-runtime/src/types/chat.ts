@@ -1,24 +1,40 @@
-import { ModelPerformance, ModelTokensUsage, ModelUsage } from '@lobechat/types';
+import type {
+  ModelPerformance,
+  ModelReasoning,
+  ModelTokensUsage,
+  ModelUsage,
+  ResolveToolActivationContext,
+  ToolActivationPlan,
+} from '@lobechat/types';
+import type OpenAI from 'openai';
 
-import { MessageToolCall, MessageToolCallChunk } from './toolsCalling';
+import type { ComputeChatCostOptions } from '../core/usageConverters/utils/computeChatCost';
+import type { ModelPricingContext } from './pricing';
+import type { ModelRuntimeDiagnostics } from './providerDiagnostics';
+import type { RouteAttemptIdentity } from './routeAttempt';
+import type { MessageToolCall, MessageToolCallChunk } from './toolsCalling';
 
 export type LLMRoleType = 'user' | 'system' | 'assistant' | 'function' | 'tool';
 
 export type ChatResponseFormat =
   | { type: 'json_object' }
   | {
-    json_schema: {
-      name: string;
-      schema: Record<string, any>;
-      strict?: boolean;
+      json_schema: {
+        name: string;
+        schema: Record<string, any>;
+        strict?: boolean;
+      };
+      type: 'json_schema';
     };
-    type: 'json_schema';
-  };
 
 interface UserMessageContentPartThinking {
   signature: string;
   thinking: string;
   type: 'thinking';
+}
+interface UserMessageContentPartRedactedThinking {
+  data: string;
+  type: 'redacted_thinking';
 }
 interface UserMessageContentPartText {
   text: string;
@@ -37,23 +53,49 @@ interface UserMessageContentPartVideo {
   type: 'video_url';
   video_url: { url: string };
 }
+interface UserMessageContentPartAudio {
+  audio_url: {
+    codec?: string;
+    durationMs?: number;
+    mimeType?: string;
+    url: string;
+  };
+  type: 'audio_url';
+}
 
 export type UserMessageContentPart =
   | UserMessageContentPartText
   | UserMessageContentPartImage
   | UserMessageContentPartVideo
-  | UserMessageContentPartThinking;
+  | UserMessageContentPartAudio
+  | UserMessageContentPartThinking
+  | UserMessageContentPartRedactedThinking;
 
 export interface OpenAIChatMessage {
   content: string | UserMessageContentPart[];
+  model?: string;
   name?: string;
-  reasoning?: {
-    content?: string;
-    duration?: number;
-  };
+  provider?: string;
+  reasoning?: ModelReasoning;
+  reasoning_content?: string;
+  /** Native tool output parts, including images and files, for Responses replay. */
+  responsesOutput?: OpenAI.Responses.ResponseCustomToolCallOutput['output'];
+  /** Tools introduced at this position in a Responses conversation. */
+  responsesTools?: OpenAI.Responses.Tool[];
   role: LLMRoleType;
   tool_call_id?: string;
   tool_calls?: MessageToolCall[];
+  toolActivationPlan?: ToolActivationPlan;
+  /**
+   * Function names that first became callable at this message, e.g. the result of a
+   * mid-conversation tool activation. Their definitions stay in `ChatStreamPayload.tools`.
+   *
+   * A transport that can declare tools inside the conversation moves these definitions
+   * out of the top-level tool list and anchors them here, so activating a tool does not
+   * rewrite the request prefix (and the prompt cache with it). Every other transport
+   * ignores the field and sends the full top-level list.
+   */
+  toolsAdded?: string[];
 }
 
 /**
@@ -61,7 +103,11 @@ export interface OpenAIChatMessage {
  */
 export interface ChatStreamPayload {
   apiMode?: 'chatCompletion' | 'responses';
-  effort?: 'low' | 'medium' | 'high' | 'max';
+  /**
+   * @title Provider deployment name
+   */
+  deploymentName?: string;
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /**
    * Enable context caching
    */
@@ -80,9 +126,10 @@ export interface ChatStreamPayload {
    */
   imageAspectRatio?: string;
   /**
-   * @title Image resolution for image generation (e.g., '1K', '2K', '4K')
+   * @title Image resolution for image generation (e.g., '512', '1K', '2K', '4K')
    */
-  imageResolution?: '1K' | '2K' | '4K';
+  imageResolution?: '512' | '1K' | '2K' | '4K';
+  logprobs?: boolean;
   /**
    * @title Maximum length of generated text
    */
@@ -118,14 +165,18 @@ export interface ChatStreamPayload {
    * @default 0
    */
   presence_penalty?: number;
+  preserveThinking?: boolean;
   provider?: string;
   reasoning?: {
     effort?: string;
+    mode?: 'standard' | 'pro';
     summary?: string;
   };
-  reasoning_effort?: 'minimal' | 'low' | 'medium' | 'high';
-  responseMode?: 'stream' | 'json';
+  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   response_format?: ChatResponseFormat;
+  responseMode?: 'stream' | 'json';
+  /** Native Responses tools, including namespaces and free-form custom tools. */
+  responsesTools?: OpenAI.Responses.Tool[];
   /**
    * @title Whether to enable streaming requests
    * @default true
@@ -143,20 +194,29 @@ export interface ChatStreamPayload {
    * use for Claude and Gemini
    */
   thinking?: {
-    budget_tokens: number;
-    type: 'enabled' | 'disabled' | 'adaptive';
+    budget_tokens?: number;
+    /**
+     * Controls whether the summarized reasoning text is returned. Defaults to `omitted` on
+     * Claude Fable 5 / Opus 5 / Sonnet 5 / Opus 4.8 / Opus 4.7, where thinking blocks then
+     * arrive with an empty `thinking` field and no `thinking_delta` events while streaming.
+     * Invalid together with `type: 'disabled'`.
+     * @see https://platform.claude.com/docs/en/build-with-claude/thinking#controlling-thinking-display
+     */
+    display?: 'omitted' | 'summarized';
+    type?: 'enabled' | 'disabled' | 'adaptive';
   };
   thinkingBudget?: number;
   /**
    * Thinking level for Gemini models (e.g., gemini-3.0-pro)
    */
-  thinkingLevel?: 'low' | 'high';
+  thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   tool_choice?: string;
   tools?: ChatCompletionTool[];
   /**
    * @title Controls the highest probability single token in generated text
    * @default 1
    */
+  top_logprobs?: number;
   top_p?: number;
   truncation?: 'auto' | 'disabled';
   /**
@@ -169,14 +229,28 @@ export interface ChatStreamPayload {
 export interface ChatMethodOptions {
   callback?: ChatStreamCallbacks;
   /**
+   * Request-scoped provider-boundary evidence retained by the caller.
+   * Keep this separate from metadata because routing hooks may retain metadata
+   * after the provider returns, while diagnostics can contain a large payload.
+   */
+  diagnostics?: ModelRuntimeDiagnostics;
+  /** Evaluated only by a route supporting transcript-anchored tool definitions. */
+  getToolActivationContext?: ResolveToolActivationContext;
+  /**
    * response headers
    */
   headers?: Record<string, any>;
+  /** Metadata passed to hooks (billing, tracing, etc.) */
+  metadata?: Record<string, unknown>;
+  /** Request-scoped pricing context for model-bank pricing lookups. */
+  pricingContext?: ModelPricingContext;
   /**
    * send the request to the ai api endpoint
    */
   requestHeaders?: Record<string, any>;
   signal?: AbortSignal;
+  /** Context edits for a Responses transport that supports inline tool declarations. */
+  toolActivationPlan?: ToolActivationPlan;
   /**
    * userId for the chat completion
    */
@@ -216,12 +290,48 @@ export interface ChatCompletionTool {
 }
 
 export interface OnFinishData {
+  error?: any;
+  /**
+   * The terminal finishReason emitted by the provider in the `stop` SSE chunk
+   * (e.g. Google: STOP / SAFETY / RECITATION / MAX_TOKENS; OpenAI: stop / length;
+   * Anthropic: end_turn / max_tokens / tool_use). Used to detect "soft interrupts"
+   * where the provider returns empty content with a non-normal finishReason.
+   */
+  finishReason?: string;
   grounding?: any;
+  /** Options used to price `usage.cost` (e.g. cache TTL lookups), so hooks can reprice the same usage. */
+  pricingOptions?: ComputeChatCostOptions;
+  /**
+   * USD charge reported by the upstream provider (OpenRouter, Vercel AI Gateway). Server-side
+   * only: unlike `usage`, it is never streamed to clients or persisted on messages.
+   */
+  providerReportedCost?: number;
+  reasoning?: ModelReasoning;
+  /** Stable identities and terminal outcome for the provider attempt producing this result. */
+  routeAttempt?: RouteAttemptIdentity & {
+    outcome?: 'completed' | 'empty' | 'interrupted' | 'cancelled' | 'failed';
+  };
   speed?: ModelPerformance;
   text: string;
   thinking?: string;
   toolsCalling?: MessageToolCall[];
   usage?: ModelUsage;
+  usageMissingDiagnostics?: UsageMissingDiagnostics;
+}
+
+export interface UsageMissingDiagnostics {
+  apiMode?: 'chat_completions' | 'messages' | 'responses';
+  chunkIndex?: number;
+  finishReason?: string | null;
+  hasUsageMetadata: boolean;
+  includeUsageRequested?: boolean;
+  model?: string;
+  provider?: string;
+  responseId?: string;
+  source:
+    'anthropic_messages' | 'google_generative_ai' | 'openai_chat_completions' | 'openai_responses';
+  terminalEventType: string;
+  terminalStatus?: string;
 }
 
 /**
@@ -265,6 +375,8 @@ export interface ChatStreamCallbacks {
    * Used for models that return structured content with mixed text and images.
    */
   onContentPart?: (data: ContentPartData) => Promise<void> | void;
+  /** `onError`: Called when a stream error event is received from the provider. */
+  onError?: (error: any) => Promise<void> | void;
   /**
    * `onFinal`: Called once when the stream is closed with the final completion message.
    **/

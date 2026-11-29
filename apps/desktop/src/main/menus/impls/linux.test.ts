@@ -1,4 +1,5 @@
-import { Menu, app, dialog, shell } from 'electron';
+import { DOWNLOAD_URL } from '@lobechat/const/url';
+import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { App } from '@/core/App';
@@ -7,6 +8,9 @@ import { LinuxMenu } from './linux';
 
 // Mock Electron modules
 vi.mock('electron', () => ({
+  BrowserWindow: class BrowserWindow {
+    static getFocusedWindow = vi.fn();
+  },
   Menu: {
     buildFromTemplate: vi.fn((template) => ({ template })),
     setApplicationMenu: vi.fn(),
@@ -36,6 +40,8 @@ const createMockApp = () => {
       'file.preferences': 'Preferences',
       'file.quit': 'Quit',
       'common.checkUpdates': 'Check for Updates',
+      'common.restartToUpdate': 'Restart to update',
+      'common.updateUnsupported': 'Download latest version...',
       'window.close': 'Close',
       'window.minimize': 'Minimize',
       'window.title': 'Window',
@@ -61,8 +67,11 @@ const createMockApp = () => {
       'dev.forceReload': 'Force Reload',
       'dev.devTools': 'Developer Tools',
       'dev.devPanel': 'Dev Panel',
+      'tray.openMiniToolbar': 'Quick Composer',
       'tray.open': `Open ${params?.appName || 'App'}`,
+      'tray.quickChat': 'Quick Chat',
       'tray.quit': 'Quit',
+      'tray.settings': 'Settings',
     };
     return translations[key] || key;
   });
@@ -92,6 +101,11 @@ const createMockApp = () => {
       }),
     },
     browserManager: {
+      getMainWindow: vi.fn(() => ({
+        broadcast: vi.fn(),
+        loadUrl: vi.fn(),
+        show: vi.fn(),
+      })),
       showMainWindow: vi.fn(),
       retrieveByIdentifier: vi.fn(() => ({
         show: vi.fn(),
@@ -99,6 +113,12 @@ const createMockApp = () => {
     },
     updaterManager: {
       checkForUpdates: vi.fn(),
+      getUpdaterState: vi.fn(() => ({ stage: 'idle' })),
+      installNow: vi.fn(),
+    },
+    storeManager: {
+      get: vi.fn(),
+      set: vi.fn(),
     },
   } as unknown as App;
 };
@@ -150,6 +170,20 @@ describe('LinuxMenu', () => {
       expect(menuLabels).toContain('Window');
       expect(menuLabels).toContain('Help');
     });
+
+    it('reopens the last closed tab from File > Reopen Closed Tab (Ctrl+Shift+T)', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const reopenItem = fileMenu.submenu.find((item: any) => item.accelerator === 'Ctrl+Shift+T');
+
+      expect(reopenItem).toBeDefined();
+      reopenItem.click(undefined, null);
+      const mainWindow = (mockApp.browserManager.getMainWindow as any).mock.results.at(-1).value;
+      expect(mainWindow.show).toHaveBeenCalled();
+      expect(mainWindow.broadcast).toHaveBeenCalledWith('reopenClosedTab');
+    });
   });
 
   describe('buildContextMenu', () => {
@@ -182,6 +216,42 @@ describe('LinuxMenu', () => {
     });
   });
 
+  describe('image context menu', () => {
+    it.each(['default', 'chat'])('copies the right-clicked image itself in the %s menu', (type) => {
+      const imageData = {
+        mediaType: 'image' as const,
+        srcURL: 'https://example.com/a.png',
+        x: 12,
+        y: 34,
+      };
+      linuxMenu.buildContextMenu(type, imageData);
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const copyImage = template.find((item: any) => item.label === 'context.copyImage');
+      expect(copyImage).toBeDefined();
+
+      const copyImageAt = vi.fn();
+      const win = { isDestroyed: () => false, webContents: { copyImageAt } };
+      copyImage.click({}, win);
+
+      expect(copyImageAt).toHaveBeenCalledWith(12, 34);
+    });
+
+    it('disables Copy Image when the image has no decoded contents', () => {
+      linuxMenu.buildContextMenu('default', {
+        hasImageContents: false,
+        mediaType: 'image',
+        srcURL: 'https://example.com/broken.png',
+        x: 12,
+        y: 34,
+      });
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const copyImage = template.find((item: any) => item.label === 'context.copyImage');
+      expect(copyImage.enabled).toBe(false);
+    });
+  });
+
   describe('buildTrayMenu', () => {
     it('should build tray menu', () => {
       const menu = linuxMenu.buildTrayMenu();
@@ -196,6 +266,7 @@ describe('LinuxMenu', () => {
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       expect(template.length).toBeGreaterThan(0);
       expect(template.some((item: any) => item.label?.includes('Open'))).toBe(true);
+      expect(template.some((item: any) => item.label === 'Settings')).toBe(true);
       expect(template.some((item: any) => item.label === 'Quit')).toBe(true);
     });
   });
@@ -219,6 +290,9 @@ describe('LinuxMenu', () => {
 
   describe('menu item click handlers', () => {
     it('should handle preferences click', () => {
+      const mainWindow = { broadcast: vi.fn(), loadUrl: vi.fn(), show: vi.fn() };
+      (mockApp.browserManager.getMainWindow as any).mockReturnValue(mainWindow);
+
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
@@ -227,7 +301,9 @@ describe('LinuxMenu', () => {
 
       expect(preferencesItem).toBeDefined();
       preferencesItem.click();
-      expect(mockApp.browserManager.retrieveByIdentifier).toHaveBeenCalledWith('settings');
+      expect(mockApp.browserManager.getMainWindow).toHaveBeenCalled();
+      expect(mainWindow.show).toHaveBeenCalled();
+      expect(mainWindow.broadcast).toHaveBeenCalledWith('navigate', { path: '/settings' });
     });
 
     it('should handle check for updates click', () => {
@@ -242,6 +318,69 @@ describe('LinuxMenu', () => {
       expect(checkUpdatesItem).toBeDefined();
       checkUpdatesItem.click();
       expect(mockApp.updaterManager.checkForUpdates).toHaveBeenCalledWith({ manual: true });
+    });
+
+    // Regression: the Linux menu used to hard-code "Check for Updates" and never
+    // read the updater stage, so a downloaded update could not be installed from
+    // the menu at all — unlike macOS and Windows. Issue #19564.
+    it('offers restart-to-update once an update is downloaded', () => {
+      mockApp.updaterManager.getUpdaterState = vi.fn(() => ({ stage: 'downloaded' })) as any;
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const item = fileMenu.submenu.find((entry: any) => entry.label === 'Restart to update');
+
+      expect(item).toBeDefined();
+      item.click();
+      expect(mockApp.updaterManager.installNow).toHaveBeenCalled();
+    });
+
+    // The shell updater only knows full releases: a downloaded core OTA update
+    // must not be hidden behind "already latest" right after a shell check.
+    it('does not claim the latest version while a core update is staged', () => {
+      mockApp.updaterManager.getUpdaterState = vi.fn(() => ({ stage: 'latest' })) as any;
+      (mockApp as any).coreUpdateManager = {
+        getStatus: vi.fn(() => ({ staged: '2.3.4-canary.1-core.45' })),
+      };
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const item = fileMenu.submenu.find((entry: any) => entry.label === 'Check for Updates');
+
+      expect(item).toBeDefined();
+      expect(item.enabled).not.toBe(false);
+      item.click();
+      expect(mockApp.updaterManager.checkForUpdates).toHaveBeenCalledWith({ manual: true });
+    });
+
+    it('reports the latest version when no core update is staged', () => {
+      mockApp.updaterManager.getUpdaterState = vi.fn(() => ({ stage: 'latest' })) as any;
+      (mockApp as any).coreUpdateManager = { getStatus: vi.fn(() => ({ staged: null })) };
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+
+      expect(fileMenu.submenu.find((entry: any) => entry.label === 'Check for Updates')).toBe(
+        undefined,
+      );
+    });
+
+    it('sends the user to the download page when the install format cannot self-update', () => {
+      mockApp.updaterManager.getUpdaterState = vi.fn(() => ({ stage: 'unsupported' })) as any;
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls.at(-1)[0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const item = fileMenu.submenu.find(
+        (entry: any) => entry.label === 'Download latest version...',
+      );
+
+      expect(item).toBeDefined();
+      item.click();
+      expect(shell.openExternal).toHaveBeenCalledWith(DOWNLOAD_URL.default);
     });
 
     it('should handle visit website click', async () => {
@@ -265,7 +404,7 @@ describe('LinuxMenu', () => {
 
       expect(githubItem).toBeDefined();
       await githubItem.click();
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/lobehub/lobe-chat');
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/lobehub/lobehub');
     });
 
     it('should handle about dialog click', () => {
@@ -299,47 +438,143 @@ describe('LinuxMenu', () => {
   });
 
   describe('menu accelerators', () => {
-    it('should use Ctrl prefix for Linux shortcuts', () => {
+    it('should use role for standard edit shortcuts (accelerators handled by Electron)', () => {
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const editMenu = template.find((item: any) => item.label === 'Edit');
       const copyItem = editMenu.submenu.find((item: any) => item.label === 'Copy');
 
-      expect(copyItem.accelerator).toBe('Ctrl+C');
+      expect(copyItem.role).toBe('copy');
     });
 
-    it('should set correct accelerator for close', () => {
+    it('should bind CmdOrCtrl+W to a smart close handler (tab first, then window)', () => {
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const fileMenu = template.find((item: any) => item.label === 'File');
       const closeItem = fileMenu.submenu.find((item: any) => item.label === 'Close');
 
-      expect(closeItem.accelerator).toBe('Ctrl+W');
+      expect(closeItem.accelerator).toBe('CmdOrCtrl+W');
+      expect(typeof closeItem.click).toBe('function');
+      expect(closeItem.role).toBeUndefined();
     });
 
-    it('should set correct accelerator for minimize', () => {
+    it('should close open DevTools before delegating CmdOrCtrl+W to renderer window logic', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const closeItem = fileMenu.submenu.find((item: any) => item.label === 'Close');
+      const focusedWindow = {
+        close: vi.fn(),
+        webContents: {
+          closeDevTools: vi.fn(),
+          isDevToolsOpened: vi.fn(() => true),
+        },
+      };
+
+      closeItem.click(undefined, focusedWindow);
+
+      expect(focusedWindow.webContents.closeDevTools).toHaveBeenCalled();
+      expect(focusedWindow.close).not.toHaveBeenCalled();
+      expect(mockApp.browserManager.getMainWindow).not.toHaveBeenCalled();
+    });
+
+    it('should broadcast tab close when CmdOrCtrl+W targets the main window', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const closeItem = fileMenu.submenu.find((item: any) => item.label === 'Close');
+      const mainBrowserWindow = {
+        close: vi.fn(),
+        webContents: {
+          closeDevTools: vi.fn(),
+          isDevToolsOpened: vi.fn(() => false),
+        },
+      };
+      const broadcast = vi.fn();
+      vi.mocked(mockApp.browserManager.getMainWindow).mockReturnValue({
+        broadcast,
+        browserWindow: mainBrowserWindow,
+      } as any);
+
+      closeItem.click(undefined, mainBrowserWindow);
+
+      expect(broadcast).toHaveBeenCalledWith('closeCurrentTabOrWindow');
+      expect(mainBrowserWindow.close).not.toHaveBeenCalled();
+    });
+
+    it('should close non-main windows when CmdOrCtrl+W has no DevTools panel to close', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const closeItem = fileMenu.submenu.find((item: any) => item.label === 'Close');
+      const mainBrowserWindow = {
+        webContents: {
+          isDevToolsOpened: vi.fn(() => false),
+        },
+      };
+      const focusedWindow = {
+        close: vi.fn(),
+        webContents: {
+          closeDevTools: vi.fn(),
+          isDevToolsOpened: vi.fn(() => false),
+        },
+      };
+      vi.mocked(mockApp.browserManager.getMainWindow).mockReturnValue({
+        broadcast: vi.fn(),
+        browserWindow: mainBrowserWindow,
+      } as any);
+
+      closeItem.click(undefined, focusedWindow);
+
+      expect(focusedWindow.close).toHaveBeenCalled();
+    });
+
+    it('should use the focused window when Electron does not pass a menu target window', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const fileMenu = template.find((item: any) => item.label === 'File');
+      const closeItem = fileMenu.submenu.find((item: any) => item.label === 'Close');
+      const focusedWindow = {
+        close: vi.fn(),
+        webContents: {
+          closeDevTools: vi.fn(),
+          isDevToolsOpened: vi.fn(() => true),
+        },
+      };
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(focusedWindow as any);
+
+      closeItem.click();
+
+      expect(focusedWindow.webContents.closeDevTools).toHaveBeenCalled();
+    });
+
+    it('should use role for minimize (accelerator handled by Electron)', () => {
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const fileMenu = template.find((item: any) => item.label === 'File');
       const minimizeItem = fileMenu.submenu.find((item: any) => item.label === 'Minimize');
 
-      expect(minimizeItem.accelerator).toBe('Ctrl+M');
+      expect(minimizeItem.role).toBe('minimize');
     });
 
-    it('should set Ctrl+Shift+Z for redo', () => {
+    it('should use role for redo (accelerator handled by Electron)', () => {
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const editMenu = template.find((item: any) => item.label === 'Edit');
       const redoItem = editMenu.submenu.find((item: any) => item.label === 'Redo');
 
-      expect(redoItem.accelerator).toBe('Ctrl+Shift+Z');
+      expect(redoItem.role).toBe('redo');
     });
 
-    it('should set F11 for fullscreen', () => {
+    it('should use role for fullscreen (accelerator handled by Electron)', () => {
       linuxMenu.buildAndSetAppMenu();
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
@@ -348,7 +583,19 @@ describe('LinuxMenu', () => {
         (item: any) => item.label === 'Toggle Full Screen',
       );
 
-      expect(fullscreenItem.accelerator).toBe('F11');
+      expect(fullscreenItem.role).toBe('togglefullscreen');
+    });
+
+    it('should bind F12 to the explicit DevTools handler', () => {
+      linuxMenu.buildAndSetAppMenu();
+
+      const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
+      const viewMenu = template.find((item: any) => item.label === 'View');
+      const devToolsItem = viewMenu.submenu.find((item: any) => item.label === 'Developer Tools');
+
+      expect(devToolsItem.accelerator).toBe('F12');
+      expect(typeof devToolsItem.click).toBe('function');
+      expect(devToolsItem.role).toBeUndefined();
     });
   });
 
@@ -375,14 +622,15 @@ describe('LinuxMenu', () => {
       expect(mockApp.browserManager.retrieveByIdentifier).toHaveBeenCalledWith('devtools');
     });
 
-    it('should set Ctrl+Shift+I for developer tools', () => {
+    it('should use explicit handler for developer tools', () => {
       linuxMenu.buildAndSetAppMenu({ showDevItems: true });
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const devMenu = template.find((item: any) => item.label === 'Developer');
       const devToolsItem = devMenu.submenu.find((item: any) => item.label === 'Developer Tools');
 
-      expect(devToolsItem.accelerator).toBe('Ctrl+Shift+I');
+      expect(typeof devToolsItem.click).toBe('function');
+      expect(devToolsItem.role).toBeUndefined();
     });
 
     it('should include reload options in developer menu', () => {
@@ -411,13 +659,14 @@ describe('LinuxMenu', () => {
       expect(pasteItem).toBeDefined();
     });
 
-    it('should use Ctrl accelerators in context menus', () => {
+    it('should use role for copy in context menus (accelerator handled by Electron)', () => {
       linuxMenu.buildContextMenu('editor');
 
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const copyItem = template.find((item: any) => item.role === 'copy');
 
-      expect(copyItem.accelerator).toBe('Ctrl+C');
+      expect(copyItem).toBeDefined();
+      expect(copyItem.role).toBe('copy');
     });
 
     it('should include cut in editor context menu', () => {
@@ -427,7 +676,7 @@ describe('LinuxMenu', () => {
       const cutItem = template.find((item: any) => item.role === 'cut');
 
       expect(cutItem).toBeDefined();
-      expect(cutItem.accelerator).toBe('Ctrl+X');
+      expect(cutItem.role).toBe('cut');
     });
 
     it('should include delete in editor context menu', () => {
@@ -479,13 +728,20 @@ describe('LinuxMenu', () => {
       const template = (Menu.buildFromTemplate as any).mock.calls[0][0];
       const viewMenu = template.find((item: any) => item.label === 'View');
 
-      const resetZoomItem = viewMenu.submenu.find((item: any) => item.role === 'resetZoom');
-      const zoomInItem = viewMenu.submenu.find((item: any) => item.role === 'zoomIn');
-      const zoomOutItem = viewMenu.submenu.find((item: any) => item.role === 'zoomOut');
+      const resetZoomItem = viewMenu.submenu.find((item: any) => item.label === 'Reset Zoom');
+      const zoomInItems = viewMenu.submenu.filter((item: any) => item.label === 'Zoom In');
+      const zoomInItem = zoomInItems.find((item: any) => item.visible !== false);
+      const alternateZoomInItem = zoomInItems.find((item: any) => item.visible === false);
+      const zoomOutItem = viewMenu.submenu.find((item: any) => item.label === 'Zoom Out');
 
-      expect(resetZoomItem).toBeDefined();
-      expect(zoomInItem).toBeDefined();
-      expect(zoomOutItem).toBeDefined();
+      expect(resetZoomItem.accelerator).toBe('CmdOrCtrl+0');
+      expect(typeof resetZoomItem.click).toBe('function');
+      expect(zoomInItem.accelerator).toBe('CmdOrCtrl+=');
+      expect(typeof zoomInItem.click).toBe('function');
+      expect(alternateZoomInItem.accelerator).toBe('CmdOrCtrl+Plus');
+      expect(typeof alternateZoomInItem.click).toBe('function');
+      expect(zoomOutItem.accelerator).toBe('CmdOrCtrl+-');
+      expect(typeof zoomOutItem.click).toBe('function');
     });
   });
 

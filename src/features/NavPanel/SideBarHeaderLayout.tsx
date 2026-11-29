@@ -1,50 +1,55 @@
 'use client';
 
-import { Flexbox, Icon, Text } from '@lobehub/ui';
-import { Breadcrumb, type BreadcrumbProps } from 'antd';
-import { createStaticStyles } from 'antd-style';
+import {
+  Breadcrumb,
+  type BreadcrumbItem,
+  createStaticStyles,
+  Flexbox,
+  Icon,
+  Text,
+} from '@lobehub/ui';
 import { ChevronRightIcon, HomeIcon } from 'lucide-react';
-import { type ReactNode, memo } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
+import { memo } from 'react';
 import { flushSync } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
 
-import { isDesktop } from '@/const/version';
+import { getContainerTopInset } from '@/features/DesktopLayoutContainer/cssVariables';
+import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
+import { useDensityTokens, useHeaderActionSize } from '@/styles/density';
+import { isModifierClick } from '@/utils/navigation';
 
-import ToggleLeftPanelButton from './ToggleLeftPanelButton';
 import BackButton from './components/BackButton';
-
-const prefixCls = 'ant';
+import { useNavItemMetrics } from './density';
+import ToggleLeftPanelButton from './ToggleLeftPanelButton';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   breadcrumb: css`
-    ol {
-      align-items: center;
-    }
-    .${prefixCls}-breadcrumb-separator {
-      margin-inline: 4px;
-    }
-    .${prefixCls}-breadcrumb-link {
-      display: flex !important;
-      align-items: center !important;
+    li,
+    li[aria-current='page'] {
       font-size: 12px;
+      font-weight: normal;
       color: ${cssVar.colorTextDescription};
     }
-    a.${prefixCls}-breadcrumb-link {
-      &:hover {
-        color: ${cssVar.colorText};
-      }
+
+    a:hover {
+      color: ${cssVar.colorText};
     }
   `,
   container: css`
     overflow: hidden;
-    margin-block-start: ${isDesktop ? '' : '8px'};
   `,
 }));
 
 interface SideBarHeaderLayoutProps {
+  /** `backTo` is a literal path that already carries its workspace scope. */
+  backEscape?: boolean;
   backTo?: string;
-  breadcrumb?: BreadcrumbProps['items'];
+  breadcrumb?: BreadcrumbItem[];
+  /** Override the leading home breadcrumb item (defaults to home icon → `/`). */
+  homeItem?: BreadcrumbItem;
   left?: ReactNode;
+  /** Runs before the back navigation; `preventDefault()` cancels it. */
+  onBack?: (event: MouseEvent) => void;
   right?: ReactNode;
   showBack?: boolean;
   showTogglePanelButton?: boolean;
@@ -55,32 +60,33 @@ const SideBarHeaderLayout = memo<SideBarHeaderLayoutProps>(
     left,
     right,
     backTo = '/',
+    backEscape,
+    onBack,
     showBack = true,
     breadcrumb = [],
+    homeItem,
     showTogglePanelButton = true,
   }) => {
-    const navigate = useNavigate();
+    const navigate = useWorkspaceAwareNavigate();
+    const { headerTitleFontSize, headerTitleWeight } = useNavItemMetrics();
+    const { headerHeight } = useDensityTokens();
+    const topInset = getContainerTopInset();
+    const headerActionSize = useHeaderActionSize(true);
     const leftContent = left ? (
       <Flexbox
+        horizontal
         align={'center'}
         flex={1}
         gap={2}
-        horizontal
         style={{
           overflow: 'hidden',
         }}
       >
         {showBack && (
-          <BackButton
-            size={{
-              blockSize: 32,
-              size: 16,
-            }}
-            to={backTo}
-          />
+          <BackButton escape={backEscape} size={headerActionSize} to={backTo} onClick={onBack} />
         )}
         {left && typeof left === 'string' ? (
-          <Text ellipsis fontSize={16} weight={500}>
+          <Text ellipsis fontSize={headerTitleFontSize} weight={headerTitleWeight}>
             {left}
           </Text>
         ) : (
@@ -91,8 +97,9 @@ const SideBarHeaderLayout = memo<SideBarHeaderLayoutProps>(
       <Flexbox flex={1} paddingInline={6}>
         <Breadcrumb
           className={styles.breadcrumb}
+          separator={<Icon icon={ChevronRightIcon} />}
           items={[
-            {
+            homeItem ?? {
               href: '/',
               title: <Icon icon={HomeIcon} />,
             },
@@ -100,38 +107,33 @@ const SideBarHeaderLayout = memo<SideBarHeaderLayoutProps>(
           ].map((item) => ({
             ...item,
             onClick: (event) => {
+              if (isModifierClick(event)) return;
               const href = item.href;
               if (href) {
                 event.preventDefault();
                 event.stopPropagation();
+                // eslint-disable-next-line @eslint-react/dom-no-flush-sync
                 flushSync(() => navigate(href));
               }
             },
           }))}
-          separator={<Icon icon={ChevronRightIcon} />}
         />
       </Flexbox>
     );
 
     return (
       <Flexbox
+        horizontal
         align={'center'}
         className={styles.container}
         flex={'none'}
-        horizontal
+        height={headerHeight + topInset}
         justify={'space-between'}
-        padding={6}
+        paddingInline={6}
+        style={{ paddingBlockStart: topInset }}
       >
         {leftContent}
-        <Flexbox
-          align={'center'}
-          gap={2}
-          horizontal
-          justify={'flex-end'}
-          style={{
-            overflow: 'hidden',
-          }}
-        >
+        <Flexbox horizontal align={'center'} flex={'none'} gap={2} justify={'flex-end'}>
           {showTogglePanelButton && <ToggleLeftPanelButton />}
           {right}
         </Flexbox>

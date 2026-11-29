@@ -1,8 +1,8 @@
 import debug from 'debug';
-import type { Plugin } from 'unified';
+import { type Plugin } from 'unified';
 import { SKIP, visit } from 'unist-util-visit';
 
-// 创建 debugger 实例
+// Create debugger instance
 const log = debug('lobe-markdown:remark-plugin:self-closing');
 
 const escapeRegExp = (str: string) => str.replaceAll(/[$()*+.?[\\\]^{|}]/g, '\\$&');
@@ -23,8 +23,16 @@ const parseAttributes = (attributeString: string): Record<string, string | boole
   return attributes;
 };
 
+export interface RemarkSelfClosingTagOptions {
+  /**
+   * Also turn an exact backtick-wrapped tag into a tag node. Defaults to true;
+   * disable it where inline code must stay literal (e.g. quoted syntax).
+   */
+  inlineCode?: boolean;
+}
+
 export const createRemarkSelfClosingTagPlugin =
-  (tagName: string): Plugin<[], any> =>
+  (tagName: string, options: RemarkSelfClosingTagOptions = {}): Plugin<[], any> =>
   () => {
     // Regex for the specific tag, ensure it matches the entire string for HTML check
     // Allow trailing whitespace after /> to handle cases where markdown parsers include it
@@ -188,6 +196,8 @@ export const createRemarkSelfClosingTagPlugin =
           return [SKIP, index + newChildren.length]; // Skip new nodes
         }
       });
+
+      if (options.inlineCode === false) return;
 
       // 3. Visit inlineCode nodes (backtick-wrapped tags like `<localFile ... />`)
       // @ts-ignore

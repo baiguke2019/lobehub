@@ -22,7 +22,10 @@ Main Process                    Renderer Process
 
 ```typescript
 // apps/desktop/src/main/controllers/NotificationCtr.ts
-import type { ShowDesktopNotificationParams, DesktopNotificationResult } from '@lobechat/electron-client-ipc';
+import type {
+  ShowDesktopNotificationParams,
+  DesktopNotificationResult,
+} from '@lobechat/electron-client-ipc';
 import { Notification } from 'electron';
 import { ControllerModule, IpcMethod } from '@/controllers';
 
@@ -30,7 +33,9 @@ export default class NotificationCtr extends ControllerModule {
   static override readonly groupName = 'notification';
 
   @IpcMethod()
-  async showDesktopNotification(params: ShowDesktopNotificationParams): Promise<DesktopNotificationResult> {
+  async showDesktopNotification(
+    params: ShowDesktopNotificationParams,
+  ): Promise<DesktopNotificationResult> {
     if (!Notification.isSupported()) {
       return { error: 'Notifications not supported', success: false };
     }
@@ -50,7 +55,7 @@ export default class NotificationCtr extends ControllerModule {
 ### 2. Define IPC Types
 
 ```typescript
-// packages/electron-client-ipc/src/types.ts
+// packages/electron-client-ipc/src/types/notification.ts (re-exported from types/index.ts)
 export interface ShowDesktopNotificationParams {
   title: string;
   body: string;
@@ -65,16 +70,17 @@ export interface DesktopNotificationResult {
 ### 3. Create Service Layer
 
 ```typescript
-// src/services/electron/notificationService.ts
+// src/services/electron/desktopNotification.ts
 import type { ShowDesktopNotificationParams } from '@lobechat/electron-client-ipc';
 import { ensureElectronIpc } from '@/utils/electron/ipc';
 
-const ipc = ensureElectronIpc();
+export class DesktopNotificationService {
+  async showNotification(params: ShowDesktopNotificationParams) {
+    return ensureElectronIpc().notification.showDesktopNotification(params);
+  }
+}
 
-export const notificationService = {
-  show: (params: ShowDesktopNotificationParams) =>
-    ipc.notification.showDesktopNotification(params),
-};
+export const desktopNotificationService = new DesktopNotificationService();
 ```
 
 ### 4. Implement Store Action
@@ -84,16 +90,9 @@ export const notificationService = {
 showNotification: async (title: string, body: string) => {
   if (!isElectron) return;
 
-  const result = await notificationService.show({ title, body });
+  const result = await desktopNotificationService.showNotification({ title, body });
   if (!result.success) {
     console.error('Notification failed:', result.error);
   }
 },
 ```
-
-## Best Practices
-
-1. **Security**: Validate inputs, limit exposed APIs
-2. **Performance**: Use async methods for heavy operations
-3. **Error handling**: Always return structured results
-4. **UX**: Provide loading states and error feedback

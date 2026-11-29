@@ -1,34 +1,36 @@
-import {
-  AGENT_RUNTIME_ERROR_SET,
-  type ChatCompletionErrorPayload,
-  type ModelRuntime,
-} from '@lobechat/model-runtime';
+import { REQUEST_TOPIC_ID_HEADER } from '@lobechat/const';
+import { type ChatCompletionErrorPayload } from '@lobechat/model-runtime';
+import { AGENT_RUNTIME_ERROR_SET, awaitFirstResponseChunk } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
 
 import { checkAuth } from '@/app/(backend)/middleware/auth';
-import { createTraceOptions, initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { initModelRuntimeForRequest } from '@/server/modules/AgentRuntime/llmRelay/oneShot';
+import { runRouteWithLlmRelayRequest } from '@/server/modules/AgentRuntime/llmRelay/requestScope';
+import { createTraceOptions } from '@/server/modules/ModelRuntime';
 import { type ChatStreamPayload } from '@/types/openai/chat';
 import { createErrorResponse } from '@/utils/errorResponse';
 import { getTracePayload } from '@/utils/trace';
+
+import { resolveValidWorkspaceIdFromRequest } from '../../_utils/workspace';
 
 // If user don't use fluid compute, will build  failed
 // this enforce user to enable fluid compute
 export const maxDuration = 300;
 
-export const POST = checkAuth(
-  async (req: Request, { params, userId, serverDB, createRuntime, jwtPayload }) => {
-    const provider = (await params)!.provider!;
+export const POST = checkAuth(async (req: Request, { params, userId, serverDB }) => {
+  const provider = (await params)!.provider!;
 
-    try {
+  try {
+    const workspaceId = await resolveValidWorkspaceIdFromRequest({ req, serverDB, userId });
+
+    // A provider only the user's device reaches is relayed back to the
+    // requesting tab (one-shot relay); the channel stays open while the
+    // response streams.
+    return await runRouteWithLlmRelayRequest(req, userId, async () => {
       // ============  1. init chat model   ============ //
-      let modelRuntime: ModelRuntime;
-      if (createRuntime) {
-        // Legacy support for custom runtime creation
-        modelRuntime = createRuntime(jwtPayload);
-      } else {
-        // Read user's provider config from database
-        modelRuntime = await initModelRuntimeFromDB(serverDB, userId, provider);
-      }
+      const modelRuntime = await initModelRuntimeForRequest(serverDB, userId, provider, {
+        workspaceId,
+      });
 
       // ============  2. create chat completion   ============ //
 
@@ -42,25 +44,33 @@ export const POST = checkAuth(
         traceOptions = createTraceOptions(data, { provider, trace: tracePayload });
       }
 
-      return await modelRuntime.chat(data, {
+      const response = await modelRuntime.chat(data, {
         user: userId,
         ...traceOptions,
+        metadata: { topicId: req.headers.get(REQUEST_TOPIC_ID_HEADER) ?? undefined },
         signal: req.signal,
       });
-    } catch (e) {
-      const {
-        errorType = ChatErrorType.InternalServerError,
-        error: errorContent,
-        ...res
-      } = e as ChatCompletionErrorPayload;
 
-      const error = errorContent || e;
+      // A routed chat can fail before its first byte (e.g. an empty completion); surface that
+      // as the structured error below instead of the framework's 500 page.
+      return await awaitFirstResponseChunk(response);
+    });
+  } catch (e) {
+    const {
+      errorType = ChatErrorType.InternalServerError,
+      error: errorContent,
+      ...res
+    } = e as ChatCompletionErrorPayload;
 
-      const logMethod = AGENT_RUNTIME_ERROR_SET.has(errorType as string) ? 'warn' : 'error';
-      // track the error at server side
-      console[logMethod](`Route: [${provider}] ${errorType}:`, error);
+    const error = errorContent || e;
 
-      return createErrorResponse(errorType, { error, ...res, provider });
+    // track the error at server side
+    if (AGENT_RUNTIME_ERROR_SET.has(errorType as string)) {
+      console.warn(`Route: [${provider}] ${errorType}:`, error);
+    } else {
+      console.error(`Route: [${provider}] ${errorType}:`, error);
     }
-  },
-);
+
+    return createErrorResponse(errorType, { error, ...res, provider });
+  }
+});

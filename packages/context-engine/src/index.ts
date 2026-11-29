@@ -6,6 +6,8 @@ export { BaseFirstUserContentProvider } from './base/BaseFirstUserContentProvide
 export { BaseLastUserContentProvider } from './base/BaseLastUserContentProvider';
 export { BaseProcessor } from './base/BaseProcessor';
 export { BaseProvider } from './base/BaseProvider';
+export { BaseSystemRoleProvider } from './base/BaseSystemRoleProvider';
+export { BaseVirtualLastUserContentProvider } from './base/BaseVirtualLastUserContentProvider';
 
 // Context Engine
 export * from './engine';
@@ -14,13 +16,54 @@ export { ContextEngine } from './pipeline';
 
 // Context Providers
 export * from './providers';
+
+// Token accounting (compression triggers + UI breakdown)
+export type {
+  ContextTokenAccounting,
+  CountContextTokensParams,
+  InputTokenBuckets,
+  MessageTokenBreakdown,
+  TokenSourceType,
+  ToolDefinitionTokenBreakdown,
+} from './tokenAccounting';
+export {
+  addTokenBuckets,
+  countContextTokens,
+  DEFAULT_DRIFT_MULTIPLIER,
+  EMPTY_TOKEN_BUCKETS,
+  estimatePendingUploadTokenBuckets,
+  estimateSentMessageAttachmentTokenBuckets,
+  isTextLikeUploadFile,
+} from './tokenAccounting';
+export type {
+  AttachmentPreviewPlan,
+  PlanAttachmentPreviewsParams,
+} from './tokenAccounting/attachmentBudget';
+export { planAttachmentPreviews } from './tokenAccounting/attachmentBudget';
+export type {
+  CountRequestPayloadTokensParams,
+  RequestPayloadMessage,
+} from './tokenAccounting/requestPayload';
+export {
+  countRequestPayloadTokens,
+  tryCountRequestPayloadTokens,
+} from './tokenAccounting/requestPayload';
 // Processors
-export type { PlaceholderValue, PlaceholderValueMap } from './processors';
+export type {
+  DocumentRead,
+  PlaceholderValue,
+  PlaceholderValueMap,
+  RevokedDocumentReads,
+} from './processors';
 export {
   buildPlaceholderGenerators,
+  cacheEconomicsForProvider,
+  collectDocumentReads,
   formatPlaceholderValues,
+  getSlicedMessages,
   GroupMessageFlattenProcessor,
   HistoryTruncateProcessor,
+  HYDRATED_TOOL_RESULTS,
   InputTemplateProcessor,
   MessageCleanupProcessor,
   MessageContentProcessor,

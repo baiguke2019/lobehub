@@ -22,12 +22,11 @@ const ContentPreview = ({ content, id }: ContentPreviewProps) => {
       <Flexbox padding={4}>
         <Button
           block
-          color={'default'}
+          size={'small'}
+          type={'fill'}
           onClick={() => {
             openMessageDetail(id);
           }}
-          size={'small'}
-          variant={'filled'}
         >
           {t('chatList.longMessageDetail')}
         </Button>

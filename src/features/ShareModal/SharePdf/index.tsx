@@ -1,25 +1,18 @@
 import { type UIChatMessage } from '@lobechat/types';
-import { Button, Form, type FormItemProps } from '@lobehub/ui';
-import { Flexbox } from '@lobehub/ui';
-import { App, Switch } from 'antd';
-import { cx } from 'antd-style';
-import isEqual from 'fast-deep-equal';
-import { DownloadIcon, FileText } from 'lucide-react';
+import { Button, Center, createStaticStyles, Flexbox, Text, toast } from '@lobehub/ui';
+import { DownloadIcon, RotateCwIcon } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { FORM_STYLE } from '@/const/layoutTokens';
-import { useIsMobile } from '@/hooks/useIsMobile';
-import { useAgentStore } from '@/store/agent';
-import { agentSelectors } from '@/store/agent/selectors';
-import { useChatStore } from '@/store/chat';
-import { chatSelectors, topicSelectors } from '@/store/chat/selectors';
+import InlineErrorText from '@/components/InlineErrorText';
+import { type InlineErrorState, toInlineError } from '@/components/InlineErrorText/errorDetail';
+import { densityVars } from '@/styles/densityVars';
 
-import { generateMarkdown } from '../ShareText/template';
+import ExportLayout from '../components/ExportLayout';
+import TextOptions from '../ShareText/TextOptions';
 import { type FieldType } from '../ShareText/type';
-import { containerStyles, styles } from '../style';
 import PdfPreview from './PdfPreview';
-import { usePdfGeneration } from './usePdfGeneration';
+import { useSharePdfExport } from './useSharePdfExport';
 
 const DEFAULT_FIELD_VALUE: FieldType = {
   includeTool: true,
@@ -28,168 +21,127 @@ const DEFAULT_FIELD_VALUE: FieldType = {
   withSystemRole: false,
 };
 
-const SharePdf = memo((props: { message?: UIChatMessage }) => {
-  const [fieldValue, setFieldValue] = useState(DEFAULT_FIELD_VALUE);
-  const { t } = useTranslation(['chat', 'common']);
-  const { message } = App.useApp();
+const styles = createStaticStyles(({ css, cssVar }) => ({
+  updating: css`
+    pointer-events: none;
 
-  const { message: outerMessage } = props;
-  const isMobile = useIsMobile();
+    position: absolute;
+    z-index: 10;
+    inset-block-start: 60px;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
 
-  const settings: FormItemProps[] = [
-    {
-      children: <Switch />,
-      label: t('shareModal.withSystemRole'),
-      layout: 'horizontal',
-      minWidth: undefined,
-      name: 'withSystemRole',
-      valuePropName: 'checked',
-    },
-    {
-      children: <Switch />,
-      label: t('shareModal.withRole'),
-      layout: 'horizontal',
-      minWidth: undefined,
-      name: 'withRole',
-      valuePropName: 'checked',
-    },
-    {
-      children: <Switch />,
-      label: t('shareModal.includeUser'),
-      layout: 'horizontal',
-      minWidth: undefined,
-      name: 'includeUser',
-      valuePropName: 'checked',
-    },
-    {
-      children: <Switch />,
-      label: t('shareModal.includeTool'),
-      layout: 'horizontal',
-      minWidth: undefined,
-      name: 'includeTool',
-      valuePropName: 'checked',
-    },
-  ];
+    display: flex;
+    gap: 8px;
+    align-items: center;
 
-  // Use the same data gathering logic as ShareText
-  const [systemRole] = useAgentStore((s) => [agentSelectors.currentAgentSystemRole(s)]);
-  const messages = useChatStore(chatSelectors.activeBaseChats, isEqual);
-  const topic = useChatStore(topicSelectors.currentActiveTopic, isEqual);
-  const activeId = useChatStore((s) => s.activeAgentId);
-  const topicId = useChatStore((s) => s.activeTopicId);
+    height: 32px;
+    padding-inline: ${densityVars.contentGap};
+    border-radius: 16px;
 
-  const title = topic?.title || t('shareModal.exportTitle');
+    font-size: 12px;
+    color: ${cssVar.colorBgContainer};
 
-  const { generatePdf, downloadPdf, pdfData, loading, error } = usePdfGeneration();
+    background: ${cssVar.colorText};
+    box-shadow: ${cssVar.boxShadowSecondary};
+  `,
+  updatingSpinner: css`
+    width: 10px;
+    height: 10px;
+    border: 2px solid color-mix(in srgb, ${cssVar.colorBgContainer} 35%, transparent);
+    border-block-start-color: ${cssVar.colorBgContainer};
+    border-radius: 50%;
 
-  const handleGeneratePdf = async () => {
-    if (activeId && messages.length > 0) {
-      // Generate markdown with current field values
-      const currentMarkdownContent = generateMarkdown({
-        ...fieldValue,
-        messages: outerMessage ? [outerMessage] : messages,
-        systemRole,
-        title,
-      }).replaceAll('\n\n\n', '\n');
+    animation: share-pdf-spin 800ms linear infinite;
 
-      if (currentMarkdownContent.trim()) {
-        await generatePdf({
-          content: currentMarkdownContent,
-          sessionId: activeId,
-          title,
-          topicId: topicId || undefined,
-        });
+    @keyframes share-pdf-spin {
+      to {
+        transform: rotate(360deg);
       }
     }
-  };
 
-  // Update configuration when form changes
-  const handleConfigChange = (_changedValues: any, allValues: FieldType) => {
-    setFieldValue(allValues);
-  };
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
+  `,
+}));
+
+const SharePdf = memo<{ message?: UIChatMessage }>(({ message }) => {
+  const [fieldValue, setFieldValue] = useState(DEFAULT_FIELD_VALUE);
+  const [downloadError, setDownloadError] = useState<InlineErrorState | null>(null);
+  const { t } = useTranslation(['chat', 'common']);
+
+  const { downloadPdf, error, isEmpty, loading, messageCount, pdfData, regenerate } =
+    useSharePdfExport(fieldValue, message);
 
   const handleDownload = async () => {
-    if (pdfData) {
-      try {
-        await downloadPdf();
-        message.success(t('shareModal.downloadSuccess'));
-      } catch {
-        message.error(t('shareModal.downloadError'));
-      }
+    setDownloadError(null);
+    try {
+      await downloadPdf();
+      toast.success(t('shareModal.downloadSuccess'));
+    } catch (cause) {
+      setDownloadError(toInlineError(t('shareModal.downloadFailedRetry'), cause));
     }
   };
 
-  const generateButton = (
-    <Button
-      block
-      disabled={loading}
-      icon={loading ? undefined : FileText}
-      loading={loading}
-      onClick={handleGeneratePdf}
-      size={isMobile ? undefined : 'large'}
-      type="primary"
-    >
-      {loading
-        ? t('shareModal.generatingPdf')
-        : pdfData
-          ? t('shareModal.regeneratePdf')
-          : t('shareModal.generatePdf')}
-    </Button>
-  );
-
-  const downloadButton = pdfData ? (
-    <Button
-      block
-      icon={DownloadIcon}
-      onClick={handleDownload}
-      size={isMobile ? undefined : 'large'}
-      type="default"
-    >
-      {t('shareModal.downloadPdf')}
-    </Button>
-  ) : null;
-
-  if (error) {
-    return (
-      <Flexbox className={styles.body} gap={16} horizontal={!isMobile}>
-        <div
-          className={cx(containerStyles.preview, containerStyles.previewWide)}
-          style={{ padding: 12 }}
-        >
-          <div style={{ color: 'red', textAlign: 'center' }}>
-            {t('shareModal.pdfGenerationError')}: {error}
-          </div>
-        </div>
-        <Flexbox className={styles.sidebar} gap={12}>
-          <div>{t('shareModal.pdfErrorDescription')}</div>
-          <Form
-            initialValues={DEFAULT_FIELD_VALUE}
-            items={settings}
-            itemsType={'flat'}
-            onValuesChange={handleConfigChange}
-            {...FORM_STYLE}
-          />
-          {generateButton}
-        </Flexbox>
-      </Flexbox>
-    );
-  }
+  const showError = error && !loading;
 
   return (
-    <Flexbox className={styles.body} gap={16} horizontal={!isMobile}>
-      <PdfPreview loading={loading} onGeneratePdf={handleGeneratePdf} pdfData={pdfData} />
-      <Flexbox className={styles.sidebar} gap={12}>
-        <Form
-          initialValues={DEFAULT_FIELD_VALUE}
-          items={settings}
-          itemsType={'flat'}
-          onValuesChange={handleConfigChange}
-          {...FORM_STYLE}
+    <ExportLayout
+      actions={
+        <Button
+          disabled={!pdfData || loading || !!error}
+          icon={DownloadIcon}
+          type={'primary'}
+          onClick={handleDownload}
+        >
+          {t('shareModal.actions.download')}
+        </Button>
+      }
+      meta={
+        downloadError ? (
+          <InlineErrorText detail={downloadError.detail}>{downloadError.summary}</InlineErrorText>
+        ) : (
+          [t('shareModal.meta.messages', { count: messageCount }), '.pdf'].join(' · ')
+        )
+      }
+      overlay={
+        loading &&
+        pdfData && (
+          <div aria-live={'polite'} className={styles.updating} role={'status'}>
+            <span className={styles.updatingSpinner} />
+            {t('shareModal.pdfUpdating')}
+          </div>
+        )
+      }
+      toolbar={
+        <TextOptions
+          value={fieldValue}
+          onChange={(value) => {
+            setDownloadError(null);
+            setFieldValue(value);
+          }}
         />
-        {pdfData && generateButton}
-        {downloadButton}
-      </Flexbox>
-    </Flexbox>
+      }
+    >
+      {isEmpty ? (
+        <Center height={'100%'} paddingBlock={48}>
+          <Text type={'secondary'}>{t('shareModal.noPdfData')}</Text>
+        </Center>
+      ) : showError ? (
+        <Center height={'100%'} paddingBlock={48}>
+          <Flexbox align={'center'} gap={12} style={{ maxWidth: 360, textAlign: 'center' }}>
+            <Text strong>{t('shareModal.pdfGenerationError')}</Text>
+            <Text type={'secondary'}>{t('shareModal.pdfErrorDescription')}</Text>
+            <Button icon={RotateCwIcon} onClick={regenerate}>
+              {t('retry', { ns: 'common' })}
+            </Button>
+          </Flexbox>
+        </Center>
+      ) : (
+        <PdfPreview pdfData={pdfData} />
+      )}
+    </ExportLayout>
   );
 });
 

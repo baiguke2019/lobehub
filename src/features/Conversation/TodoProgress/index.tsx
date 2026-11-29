@@ -2,111 +2,114 @@
 
 import { type StepContextTodos } from '@lobechat/types';
 import { Checkbox, Flexbox, Icon, Tag } from '@lobehub/ui';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
-import { ChevronDown, ChevronUp, CircleArrowRight, ListTodo } from 'lucide-react';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
+import { ChevronDown, ChevronUp, CircleArrowRight } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import WideScreenContainer from '@/features/WideScreenContainer';
-import { selectTodosFromMessages } from '@/store/chat/slices/message/selectors/dbMessage';
+import { selectCurrentTurnTodosFromMessages } from '@/store/chat/slices/message/selectors/dbMessage';
 import { shinyTextStyles } from '@/styles';
+import { densityTokens } from '@/styles/density.stylex';
+import { sx } from '@/styles/sx';
 
 import { dataSelectors, messageStateSelectors, useConversationStore } from '../store';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  collapsed: css`
-    max-height: 0;
-    padding-block: 0 !important;
-    opacity: 0;
-  `,
-  container: css`
-    cursor: pointer;
-    user-select: none;
+const RING_SIZE = 14;
+const RING_STROKE = 2;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUM = 2 * Math.PI * RING_RADIUS;
 
-    margin-block-end: 8px;
-    padding-block: 8px;
-    padding-inline: 12px;
-    border: 1px solid ${cssVar.colorBorderSecondary};
-    border-radius: 8px;
-
-    background: ${cssVar.colorBgElevated};
-
-    transition: all 0.2s ${cssVar.motionEaseInOut};
-  `,
-  count: css`
-    font-family: ${cssVar.fontFamilyCode};
-    font-size: 12px;
-    color: ${cssVar.colorTextSecondary};
-  `,
-  expanded: css`
-    max-height: 300px;
-    opacity: 1;
-  `,
-  header: css`
-    overflow: hidden;
-
-    font-size: 13px;
-    font-weight: 500;
-    color: ${cssVar.colorText};
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  `,
-  itemRow: css`
-    padding-block: 6px;
-    padding-inline: 4px;
-    border-block-end: 1px dashed ${cssVar.colorBorderSecondary};
-    font-size: 13px;
-
-    &:last-child {
-      border-block-end: none;
-    }
-  `,
-  listContainer: css`
-    overflow: hidden;
-
-    margin-block-start: 8px;
-    padding-block: 4px;
-    border-block-start: 1px solid ${cssVar.colorBorderSecondary};
-
-    transition:
-      max-height 0.25s ${cssVar.motionEaseInOut},
-      opacity 0.2s ${cssVar.motionEaseInOut},
-      padding 0.2s ${cssVar.motionEaseInOut};
-  `,
-  processingRow: css`
-    display: flex;
-    gap: 6px;
-    align-items: center;
-  `,
-  progress: css`
-    flex: 1;
-    height: 4px;
-    border-radius: 2px;
-    background: ${cssVar.colorFillSecondary};
-  `,
-  progressFill: css`
-    height: 100%;
-    border-radius: 2px;
-    background: ${cssVar.colorSuccess};
-    transition: width 0.3s ${cssVar.motionEaseInOut};
-  `,
-  textCompleted: css`
-    color: ${cssVar.colorTextQuaternary};
-    text-decoration: line-through;
-  `,
-  textProcessing: css`
-    color: ${cssVar.colorText};
-  `,
-  textTodo: css`
-    color: ${cssVar.colorTextSecondary};
-  `,
-}));
+const styles = stylex.create({
+  collapsed: {
+    maxHeight: 0,
+    marginBlockStart: 0,
+    paddingBlockStart: 0,
+    paddingBlockEnd: 0,
+    borderBlockStartWidth: 0,
+    borderBlockStartStyle: 'none',
+    borderBlockStartColor: 'currentcolor',
+    opacity: 0,
+  },
+  container: {
+    cursor: 'pointer',
+    userSelect: 'none',
+    paddingBlockStart: '8px',
+    paddingBlockEnd: '10px',
+    paddingInline: densityTokens['--lobe-density-content-gap'],
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: cssVar.colorFillSecondary,
+    borderBlockEndWidth: 0,
+    borderBlockEndStyle: 'none',
+    borderBlockEndColor: 'currentcolor',
+    borderStartStartRadius: '12px',
+    borderStartEndRadius: '12px',
+    backgroundColor: cssVar.colorBgElevated,
+    backgroundImage: 'none',
+    transition: `all 0.2s ${cssVar.motionEaseInOut}`,
+  },
+  containerTopAttached: { borderStartStartRadius: 0, borderStartEndRadius: 0 },
+  count: {
+    fontFamily: cssVar.fontFamilyCode,
+    fontSize: '12px',
+    color: cssVar.colorTextSecondary,
+  },
+  expanded: { maxHeight: '300px', opacity: 1 },
+  header: {
+    overflow: 'hidden',
+    fontSize: '13px',
+    fontWeight: 500,
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  // Left off while the shiny text effect runs: it paints the text through a
+  // clipped gradient and owns `color`.
+  headerColor: { color: cssVar.colorText },
+  itemRow: {
+    paddingBlock: '6px',
+    paddingInline: '4px',
+    borderBlockEndWidth: '1px',
+    borderBlockEndStyle: { 'default': 'dashed', ':last-child': 'none' },
+    borderBlockEndColor: cssVar.colorBorderSecondary,
+    fontSize: '13px',
+  },
+  listContainer: {
+    overflowX: 'hidden',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'contain',
+    // The rows are Base UI Checkbox labels, which are inline-flex. In a plain
+    // block container they lay out as INLINE boxes — two or three short todos
+    // share a line and the list wraps like prose. A column flex container
+    // blockifies them, so one todo is one row again.
+    display: 'flex',
+    flexDirection: 'column',
+    marginBlockStart: '8px',
+    paddingBlock: '4px',
+    borderBlockStartWidth: '1px',
+    borderBlockStartStyle: 'solid',
+    borderBlockStartColor: cssVar.colorBorderSecondary,
+    transition: `max-height 0.25s ${cssVar.motionEaseInOut}, opacity 0.2s ${cssVar.motionEaseInOut}, padding 0.2s ${cssVar.motionEaseInOut}`,
+  },
+  processingRow: { display: 'flex', gap: '6px', alignItems: 'center' },
+  ring: { transform: 'rotate(-90deg)', flexShrink: 0 },
+  ringProgress: { transition: 'stroke-dashoffset 240ms ease, stroke 240ms ease' },
+  ringTrack: { stroke: cssVar.colorFillSecondary },
+  textCompleted: { color: cssVar.colorTextQuaternary, textDecoration: 'line-through' },
+  textProcessing: { color: cssVar.colorText },
+  textTodo: { color: cssVar.colorTextSecondary },
+});
 
 interface TodoProgressProps {
   className?: string;
+  /**
+   * When true, square the top corners — used when another panel (e.g.
+   * QueueTray) sits flush above this one in the stack so the seams align.
+   */
+  topAttached?: boolean;
 }
 
-const TodoProgress = memo<TodoProgressProps>(({ className }) => {
+const TodoProgress = memo<TodoProgressProps>(({ className, topAttached }) => {
   const { t } = useTranslation('chat');
   const [expanded, setExpanded] = useState(false);
 
@@ -114,9 +117,11 @@ const TodoProgress = memo<TodoProgressProps>(({ className }) => {
   const dbMessages = useConversationStore(dataSelectors.dbMessages);
   const isAIGenerating = useConversationStore(messageStateSelectors.isAIGenerating);
 
-  // Extract todos from messages
+  // Extract todos produced within the current agent turn (after the last user
+  // message). Older turns' todos intentionally drop out so a new operation
+  // doesn't keep a stale completed progress bar on screen.
   const todos: StepContextTodos | undefined = useMemo(
-    () => selectTodosFromMessages(dbMessages),
+    () => selectCurrentTurnTodosFromMessages(dbMessages),
     [dbMessages],
   );
 
@@ -134,82 +139,107 @@ const TodoProgress = memo<TodoProgressProps>(({ className }) => {
   // Don't render if no todos
   if (total === 0) return null;
 
+  const allDone = completed === total;
+  const ringColor = allDone ? cssVar.colorSuccess : cssVar.colorInfo;
+  const ringOffset = RING_CIRCUM * (1 - progressPercent / 100);
+
   const toggleExpanded = () => setExpanded(!expanded);
 
   return (
-    <WideScreenContainer>
-      <div className={cx(styles.container, className)} onClick={toggleExpanded}>
-        {/* Header */}
-        <Flexbox align="center" gap={8} horizontal justify="space-between">
-          <Flexbox align="center" gap={8} horizontal style={{ flex: 1, minWidth: 0 }}>
-            <Icon icon={ListTodo} size={16} style={{ color: cssVar.colorPrimary, flexShrink: 0 }} />
-            <span className={cx(styles.header, isAIGenerating && shinyTextStyles.shinyText)}>
-              {currentPendingTask?.text ||
-                t('todoProgress.allCompleted', { defaultValue: 'All tasks completed' })}
+    <div
+      {...sx(styles.container, topAttached && styles.containerTopAttached, className)}
+      onClick={toggleExpanded}
+    >
+      {/* Header */}
+      <Flexbox horizontal align="center" gap={8} justify="space-between">
+        <Flexbox horizontal align="center" gap={8} style={{ flex: 1, minWidth: 0 }}>
+          <svg {...stylex.props(styles.ring)} height={RING_SIZE} width={RING_SIZE}>
+            <circle
+              {...stylex.props(styles.ringTrack)}
+              cx={RING_SIZE / 2}
+              cy={RING_SIZE / 2}
+              fill="none"
+              r={RING_RADIUS}
+              strokeWidth={RING_STROKE}
+            />
+            <circle
+              {...stylex.props(styles.ringProgress)}
+              cx={RING_SIZE / 2}
+              cy={RING_SIZE / 2}
+              fill="none"
+              r={RING_RADIUS}
+              stroke={ringColor}
+              strokeDasharray={RING_CIRCUM}
+              strokeDashoffset={ringOffset}
+              strokeLinecap="round"
+              strokeWidth={RING_STROKE}
+            />
+          </svg>
+          <span
+            {...sx(
+              styles.header,
+              !isAIGenerating && styles.headerColor,
+              isAIGenerating ? shinyTextStyles.shinyText : undefined,
+            )}
+          >
+            {currentPendingTask?.text ||
+              t('todoProgress.allCompleted', { defaultValue: 'All tasks completed' })}
+          </span>
+          <Tag size="small" style={{ flexShrink: 0 }}>
+            <span {...stylex.props(styles.count)}>
+              {completed}/{total}
             </span>
-            <Tag size="small" style={{ flexShrink: 0 }}>
-              <span className={styles.count}>
-                {completed}/{total}
-              </span>
-            </Tag>
-          </Flexbox>
-          <Icon
-            icon={expanded ? ChevronUp : ChevronDown}
-            size={16}
-            style={{ color: cssVar.colorTextTertiary, flexShrink: 0 }}
-          />
+          </Tag>
         </Flexbox>
+        <Icon
+          icon={expanded ? ChevronUp : ChevronDown}
+          size={16}
+          style={{ color: cssVar.colorTextTertiary, flexShrink: 0 }}
+        />
+      </Flexbox>
 
-        {/* Progress Bar */}
-        <Flexbox gap={8} horizontal style={{ marginTop: 8 }}>
-          <div className={styles.progress}>
-            <div className={styles.progressFill} style={{ width: `${progressPercent}%` }} />
-          </div>
-        </Flexbox>
+      {/* Expandable Todo List */}
+      <div {...stylex.props(styles.listContainer, expanded ? styles.expanded : styles.collapsed)}>
+        {items.map((item, index) => {
+          const isCompleted = item.status === 'completed';
+          const isProcessing = item.status === 'processing';
 
-        {/* Expandable Todo List */}
-        <div className={cx(styles.listContainer, expanded ? styles.expanded : styles.collapsed)}>
-          {items.map((item, index) => {
-            const isCompleted = item.status === 'completed';
-            const isProcessing = item.status === 'processing';
-
-            // Processing state uses CircleArrowRight icon
-            if (isProcessing) {
-              return (
-                <div className={cx(styles.itemRow, styles.processingRow)} key={index}>
-                  <Icon
-                    icon={CircleArrowRight}
-                    size={17}
-                    style={{ color: cssVar.colorTextSecondary }}
-                  />
-                  <span className={styles.textProcessing}>{item.text}</span>
-                </div>
-              );
-            }
-
-            // Todo and completed states use Checkbox
+          // Processing state uses CircleArrowRight icon
+          if (isProcessing) {
             return (
-              <Checkbox
-                backgroundColor={cssVar.colorSuccess}
-                checked={isCompleted}
-                classNames={{
-                  text: cx(styles.textTodo, isCompleted && styles.textCompleted),
-                  wrapper: styles.itemRow,
-                }}
-                key={index}
-                shape="circle"
-                style={{ borderWidth: 1.5, cursor: 'default', pointerEvents: 'none' }}
-                textProps={{
-                  type: isCompleted ? 'secondary' : undefined,
-                }}
-              >
-                {item.text}
-              </Checkbox>
+              <div {...stylex.props(styles.itemRow, styles.processingRow)} key={index}>
+                <Icon
+                  icon={CircleArrowRight}
+                  size={17}
+                  style={{ color: cssVar.colorTextSecondary }}
+                />
+                <span {...stylex.props(styles.textProcessing)}>{item.text}</span>
+              </div>
             );
-          })}
-        </div>
+          }
+
+          // Todo and completed states use Checkbox
+          return (
+            <Checkbox
+              backgroundColor={cssVar.colorSuccess}
+              checked={isCompleted}
+              key={index}
+              shape="circle"
+              style={{ borderWidth: 1.5, cursor: 'default', pointerEvents: 'none' }}
+              classNames={{
+                text: stylex.props(styles.textTodo, isCompleted && styles.textCompleted).className,
+                wrapper: stylex.props(styles.itemRow).className,
+              }}
+              textProps={{
+                type: isCompleted ? 'secondary' : undefined,
+              }}
+            >
+              {item.text}
+            </Checkbox>
+          );
+        })}
       </div>
-    </WideScreenContainer>
+    </div>
   );
 });
 

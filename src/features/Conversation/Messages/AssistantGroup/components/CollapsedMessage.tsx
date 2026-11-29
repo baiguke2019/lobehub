@@ -23,12 +23,11 @@ export const CollapsedMessage = memo<CollapsedMessageProps>(({ id, content }) =>
       <Flexbox padding={4}>
         <Button
           block
-          color={'default'}
+          size={'small'}
+          type={'fill'}
           onClick={() => {
             toggleMessageCollapsed(id, false);
           }}
-          size={'small'}
-          variant={'filled'}
         >
           {t('chatList.expandMessage')}
         </Button>

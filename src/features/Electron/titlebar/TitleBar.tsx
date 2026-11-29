@@ -1,74 +1,55 @@
 import { TITLE_BAR_HEIGHT } from '@lobechat/desktop-bridge';
-import { useWatchBroadcast } from '@lobechat/electron-client-ipc';
-import { Flexbox } from '@lobehub/ui';
-import { Divider } from 'antd';
-import { memo, useMemo, useRef } from 'react';
+import { Divider, Flexbox } from '@lobehub/ui';
+import { memo } from 'react';
 
-import { useElectronStore } from '@/store/electron';
+import { useActiveLocation } from '@/hooks/useActiveLocation';
+import { useDeferredMount } from '@/hooks/useDeferredMount';
 import { electronStylish } from '@/styles/electron';
-import { isMacOS } from '@/utils/platform';
+import { getPlatform } from '@/utils/platform';
 
+import AutoEnrollWorkspaceDevice from '../connection/AutoEnrollWorkspaceDevice';
 import Connection from '../connection/Connection';
+import DeviceGateway from '../connection/DeviceGateway';
 import { useWatchThemeUpdate } from '../system/useWatchThemeUpdate';
-import { useUpdateModal } from '../updater/UpdateModal';
 import { UpdateNotification } from '../updater/UpdateNotification';
+import { getTitleBarLayoutConfig } from './layout';
 import NavigationBar from './NavigationBar';
+import { isStatusHidden } from './statusHidden';
+import TabBar from './TabBar';
 import WinControl from './WinControl';
 
-const isMac = isMacOS();
+const platform = getPlatform();
 
 const TitleBar = memo(() => {
-  const [isAppStateInit, initElectronAppState] = useElectronStore((s) => [
-    s.isAppStateInit,
-    s.useInitElectronAppState,
-  ]);
-
-  initElectronAppState();
   useWatchThemeUpdate();
+  const tabBarMounted = useDeferredMount();
+  const statusHidden = isStatusHidden(useActiveLocation().pathname);
 
-  const { open: openUpdateModal } = useUpdateModal();
-  const updateModalOpenRef = useRef(false);
-
-  useWatchBroadcast('manualUpdateCheckStart', () => {
-    if (updateModalOpenRef.current) return;
-    updateModalOpenRef.current = true;
-    openUpdateModal({
-      onAfterClose: () => {
-        updateModalOpenRef.current = false;
-      },
-    });
-  });
-
-  const showWinControl = isAppStateInit && !isMac;
-
-  const padding = useMemo(() => {
-    if (showWinControl) {
-      return '0 12px 0 0';
-    }
-
-    return '0 12px';
-  }, [showWinControl, isMac]);
+  const { padding, showCustomWinControl } = getTitleBarLayoutConfig(platform);
 
   return (
     <Flexbox
+      horizontal
       align={'center'}
       className={electronStylish.draggable}
       height={TITLE_BAR_HEIGHT}
-      horizontal
       justify={'space-between'}
       style={{ minHeight: TITLE_BAR_HEIGHT, padding }}
       width={'100%'}
     >
       <NavigationBar />
+      {tabBarMounted && <TabBar />}
 
-      <Flexbox align={'center'} gap={4} horizontal>
-        <Flexbox className={electronStylish.nodrag} gap={8} horizontal>
+      <Flexbox horizontal align={'center'} gap={4}>
+        <Flexbox horizontal className={electronStylish.nodrag} gap={8}>
           <UpdateNotification />
-          <Connection />
+          <DeviceGateway hidden={statusHidden} />
+          <AutoEnrollWorkspaceDevice />
+          <Connection statusHidden={statusHidden} />
         </Flexbox>
-        {showWinControl && (
+        {showCustomWinControl && (
           <>
-            <Divider orientation={'vertical'} />
+            <Divider orientation={'vertical'} style={{ marginInline: 8 }} />
             <WinControl />
           </>
         )}

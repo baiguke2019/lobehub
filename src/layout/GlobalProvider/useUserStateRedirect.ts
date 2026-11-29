@@ -1,101 +1,122 @@
 'use client';
 
-import { OFFICIAL_URL } from '@lobechat/const';
 import { useCallback } from 'react';
 
-import { getDesktopOnboardingCompleted } from '@/app/[variants]/(desktop)/desktop-onboarding/storage';
 import { isDesktop } from '@/const/version';
-import { useElectronStore } from '@/store/electron';
-import { useUserStore } from '@/store/user';
 import { onboardingSelectors } from '@/store/user/selectors';
-import type { UserInitializationState } from '@/types/user';
+import { type UserInitializationState } from '@/types/user';
+import { buildOnboardingRedirectUrl } from '@/utils/onboardingRedirect';
 
-const redirectIfNotOn = (currentPath: string, path: string) => {
-  if (!currentPath.startsWith(path)) {
-    window.location.href = path;
-  }
+const DEFER_REDIRECT_PREFIXES = ['/invite'];
+
+// `/a/:slugOrId` (agent-share visitor page) is deliberately NOT listed: a
+// user who followed a share link should reach the shared agent, not be
+// bounced into onboarding first.
+// `verify-im` must stay listed: binding an IM account lets that platform start
+// agent runs, which an un-onboarded account cannot use, so the binding link
+// detours through onboarding and returns via `callbackUrl`.
+const RESERVED_FIRST_SEGMENTS = new Set([
+  'agent',
+  'apps',
+  'community',
+  'desktop-onboarding',
+  'devtools',
+  'eval',
+  'goal',
+  'goals',
+  'group',
+  'image',
+  'marketplace',
+  'me',
+  'memory',
+  'next-auth',
+  'onboarding',
+  'page',
+  'projects',
+  'resource',
+  'settings',
+  'share',
+  'signin',
+  'signup',
+  'subscription',
+  'task',
+  'tasks',
+  'verify-im',
+  'video',
+]);
+
+const FIRST_SEGMENT_REGEX = /^\/([^/?#]+)/;
+
+const isPathUnder = (pathname: string, prefix: string): boolean =>
+  pathname === prefix || pathname.startsWith(`${prefix}/`);
+
+const parseFirstSegment = (pathname: string): string | null => {
+  const match = pathname.match(FIRST_SEGMENT_REGEX);
+  return match ? match[1] : null;
 };
 
-export const useDesktopUserStateRedirect = () => {
-  const dataSyncConfig = useElectronStore((s) => s.dataSyncConfig);
-  const logout = useUserStore((s) => s.logout);
+/**
+ * Defer the onboarding redirect when the path is a workspace-scoped route
+ * (first segment is a workspace slug, i.e. not one of the reserved app
+ * segments) or an explicitly deferred prefix like `/invite`. Reserved
+ * first segments (e.g. `/agent`, `/settings`) fall through to the normal
+ * onboarding check.
+ */
+export const shouldDeferOnboardingRedirect = (pathname: string): boolean => {
+  if (DEFER_REDIRECT_PREFIXES.some((prefix) => isPathUnder(pathname, prefix))) return true;
 
-  const openExternalAndLogout = useCallback(
-    async (path: string) => {
-      const baseUrl = dataSyncConfig.remoteServerUrl || OFFICIAL_URL;
-      let targetUrl = baseUrl;
-      try {
-        targetUrl = new URL(path, baseUrl).toString();
-      } catch {
-        // Ignore: keep fallback URL for external open attempt.
-      }
+  const first = parseFirstSegment(pathname);
 
-      try {
-        const { electronSystemService } = await import('@/services/electron/system');
-        await electronSystemService.openExternalLink(targetUrl);
-      } catch {
-        // Ignore: fallback to logout flow even if IPC is unavailable.
-      }
-
-      try {
-        const { remoteServerService } = await import('@/services/electron/remoteServer');
-        await remoteServerService.clearRemoteServerConfig();
-      } catch {
-        // Ignore: fallback to logout flow even if IPC is unavailable.
-      }
-
-      await logout();
-    },
-    [dataSyncConfig.remoteServerUrl, logout],
-  );
-
-  return useCallback(
-    (state: UserInitializationState) => {
-      if (state.isInviteCodeRequired === true) {
-        void openExternalAndLogout('/invite-code');
-        return;
-      }
-
-      if (!getDesktopOnboardingCompleted()) return;
-      // Desktop onboarding is handled by desktop-only flow.
-    },
-    [openExternalAndLogout],
-  );
+  return !!first && !RESERVED_FIRST_SEGMENTS.has(first);
 };
 
-export const useWebUserStateRedirect = () =>
+/**
+ * Desktop's local first-run setup (welcome, login, permissions, data mode).
+ * It runs before the account-level onboarding below and must not be
+ * interrupted once its login step fetches the user state.
+ */
+const DESKTOP_LOCAL_SETUP_PATH = '/desktop-onboarding';
+
+interface OnboardingRedirectInput {
+  isDesktopRuntime: boolean;
+  pathname: string;
+  search: string;
+  state: Pick<UserInitializationState, 'onboarding'>;
+}
+
+/**
+ * Resolve where a user who has not finished account onboarding
+ * (`users.onboarding.finishedAt`) must go, or `undefined` to stay.
+ *
+ * Desktop applies the same account check as Web: its local setup
+ * (`desktopOnboardingCompleted` in the main process) only covers the device,
+ * so an account that signed in through the Desktop OIDC flow still has to
+ * finish `/onboarding` before using the main window.
+ */
+export const getOnboardingRedirectUrl = ({
+  isDesktopRuntime,
+  pathname,
+  search,
+  state,
+}: OnboardingRedirectInput): string | undefined => {
+  if (!onboardingSelectors.needsOnboarding(state)) return;
+  if (pathname.startsWith('/onboarding')) return;
+  if (isDesktopRuntime && isPathUnder(pathname, DESKTOP_LOCAL_SETUP_PATH)) return;
+  if (shouldDeferOnboardingRedirect(pathname)) return;
+
+  // Thread the page the user was on so onboarding finish points return there
+  return buildOnboardingRedirectUrl(pathname + search);
+};
+
+export const useUserStateRedirect = () =>
   useCallback((state: UserInitializationState) => {
-    const { pathname } = window.location;
+    const { pathname, search } = window.location;
+    const redirectUrl = getOnboardingRedirectUrl({
+      isDesktopRuntime: isDesktop,
+      pathname,
+      search,
+      state,
+    });
 
-    if (state.isInviteCodeRequired === true) {
-      redirectIfNotOn(pathname, '/invite-code');
-      return;
-    }
-
-    // Redirect away from invite-code page if no longer required
-    // Skip redirect if force=true is present (for re-entering invite code)
-    if (pathname.startsWith('/invite-code')) {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('force') !== 'true') {
-        window.location.href = '/';
-        return;
-      }
-    }
-
-    if (!onboardingSelectors.needsOnboarding(state)) return;
-
-    redirectIfNotOn(pathname, '/onboarding');
+    if (redirectUrl) window.location.href = redirectUrl;
   }, []);
-
-export const useUserStateRedirect = () => {
-  const desktopRedirect = useDesktopUserStateRedirect();
-  const webRedirect = useWebUserStateRedirect();
-
-  return useCallback(
-    (state: UserInitializationState) => {
-      const redirect = isDesktop ? desktopRedirect : webRedirect;
-      redirect(state);
-    },
-    [desktopRedirect, webRedirect],
-  );
-};

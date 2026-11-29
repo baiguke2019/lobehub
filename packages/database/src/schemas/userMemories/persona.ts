@@ -1,4 +1,3 @@
-/* eslint-disable sort-keys-fix/sort-keys-fix  */
 import { index, integer, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 
 import { createNanoId } from '../../utils/idGenerator';
@@ -78,9 +77,3 @@ export const userPersonaDocumentHistories = pgTable(
     index('user_persona_document_histories_profile_index').on(table.profile),
   ],
 );
-
-export type UserPersonaDocument = typeof userPersonaDocuments.$inferSelect;
-export type NewUserPersonaDocument = typeof userPersonaDocuments.$inferInsert;
-
-export type UserPersonaDocumentHistoriesItem = typeof userPersonaDocumentHistories.$inferSelect;
-export type NewUserPersonaDocumentHistoriesItem = typeof userPersonaDocumentHistories.$inferInsert;

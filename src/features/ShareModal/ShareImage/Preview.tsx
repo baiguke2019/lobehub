@@ -1,33 +1,105 @@
-import { ModelTag } from '@lobehub/icons';
-import { Avatar, Flexbox, Markdown, Text } from '@lobehub/ui';
-import { cx } from 'antd-style';
+import { DEFAULT_INBOX_TITLE } from '@lobechat/const';
+import {
+  agentDisplayName,
+  type ConversationContext,
+  getOptedInPluginIds,
+  type UIChatMessage,
+} from '@lobechat/types';
+import { cx, Flexbox, Markdown, Text } from '@lobehub/ui';
 import { memo } from 'react';
 
+import AgentAvatar from '@/components/AgentAvatar';
 import { ProductLogo } from '@/components/Branding';
+import { ModelTag } from '@/components/LobeIcons';
 import PluginTag from '@/features/PluginTag';
+import { filterToolIds } from '@/helpers/toolFilters';
 import { useAgentStore } from '@/store/agent';
-import { agentSelectors, builtinAgentSelectors } from '@/store/agent/selectors';
+import { agentByIdSelectors, agentSelectors, builtinAgentSelectors } from '@/store/agent/selectors';
 
 import pkg from '../../../../package.json';
 import { containerStyles } from '../style';
 import ChatList from './ChatList';
+import { resolveHeaderAvatar } from './resolveHeaderAvatar';
 import { styles } from './style';
-import { WidthMode } from './type';
 import { type FieldType } from './type';
+import { WidthMode } from './type';
 
-const Preview = memo<FieldType & { title?: string }>(
-  ({ title, withSystemRole, withBackground, withFooter, widthMode }) => {
-    const [model, plugins, systemRole, isInbox, avatar, backgroundColor] = useAgentStore((s) => [
-      agentSelectors.currentAgentModel(s),
-      agentSelectors.displayableAgentPlugins(s),
-      agentSelectors.currentAgentSystemRole(s),
-      builtinAgentSelectors.isInboxAgent(s),
-      agentSelectors.currentAgentDescription(s),
-      agentSelectors.currentAgentAvatar(s),
-      agentSelectors.currentAgentBackgroundColor(s),
-    ]);
+interface PreviewProps extends FieldType {
+  context: ConversationContext;
+  headerAgentId?: string | null;
+  messages: UIChatMessage[];
+  previewId?: string;
+  title?: string;
+}
 
-    const displayTitle = isInbox ? 'Lobe AI' : title;
+const Preview = memo<PreviewProps>(
+  ({
+    context,
+    headerAgentId,
+    messages,
+    previewId = 'preview',
+    title,
+    withPluginInfo,
+    withSystemRole,
+    withBackground,
+    withFooter,
+    widthMode,
+  }) => {
+    const [
+      activeAgentId,
+      currentModel,
+      currentPlugins,
+      systemRole,
+      isInbox,
+      currentTitle,
+      currentAvatar,
+      currentBackgroundColor,
+      headerMeta,
+      headerModel,
+      headerPlugins,
+      isHeaderInbox,
+    ] = useAgentStore((s) => {
+      const resolvedHeaderAgentId =
+        headerAgentId && s.agentMap[headerAgentId] ? headerAgentId : undefined;
+
+      return [
+        s.activeAgentId,
+        agentSelectors.currentAgentModel(s),
+        filterToolIds(getOptedInPluginIds(agentSelectors.currentAgentConfig(s)?.plugins)),
+        agentSelectors.currentAgentSystemRole(s),
+        builtinAgentSelectors.isInboxAgent(s),
+        agentSelectors.currentAgentDisplayName(s),
+        agentSelectors.currentAgentAvatar(s),
+        agentSelectors.currentAgentBackgroundColor(s),
+        resolvedHeaderAgentId
+          ? agentSelectors.getAgentMetaById(resolvedHeaderAgentId)(s)
+          : undefined,
+        resolvedHeaderAgentId
+          ? agentByIdSelectors.getAgentModelById(resolvedHeaderAgentId)(s)
+          : undefined,
+        resolvedHeaderAgentId
+          ? filterToolIds(
+              getOptedInPluginIds(
+                agentSelectors.getAgentConfigById(resolvedHeaderAgentId)(s)?.plugins,
+              ),
+            )
+          : undefined,
+        resolvedHeaderAgentId
+          ? builtinAgentSelectors.inboxAgentId(s) === resolvedHeaderAgentId
+          : undefined,
+      ];
+    });
+
+    const displayTitle =
+      agentDisplayName(headerMeta) ||
+      title ||
+      currentTitle ||
+      ((isHeaderInbox ?? isInbox) ? DEFAULT_INBOX_TITLE : undefined);
+    const resolvedAgentId = (headerMeta && headerAgentId) || activeAgentId;
+    const displayAvatar = resolveHeaderAvatar(headerMeta, currentAvatar);
+    const displayBackgroundColor = headerMeta?.backgroundColor || currentBackgroundColor;
+    const displayModel = headerModel || currentModel;
+    const displayPlugins = headerPlugins || currentPlugins;
 
     return (
       <div
@@ -38,26 +110,29 @@ const Preview = memo<FieldType & { title?: string }>(
             : containerStyles.previewWide,
         )}
       >
-        <div className={withBackground ? styles.background : undefined} id={'preview'}>
+        <div className={withBackground ? styles.background : undefined} id={previewId}>
           <Flexbox
             className={cx(styles.container, withBackground && styles.container_withBackground_true)}
             gap={16}
           >
             <div className={styles.header}>
-              <Flexbox align={'center'} gap={12} horizontal>
-                <Avatar
-                  avatar={avatar}
-                  background={backgroundColor}
-                  shape={'square'}
+              <Flexbox horizontal align={'center'} gap={12}>
+                <AgentAvatar
+                  agentId={resolvedAgentId}
+                  avatar={displayAvatar}
+                  background={displayBackgroundColor}
+                  name={displayTitle}
                   size={28}
-                  title={title}
+                  title={displayTitle ?? undefined}
                 />
-                <Text fontSize={16} strong>
+                <Text strong fontSize={16}>
                   {displayTitle}
                 </Text>
-                <Flexbox gap={4} horizontal>
-                  <ModelTag model={model} />
-                  {plugins?.length > 0 && <PluginTag plugins={plugins} />}
+                <Flexbox horizontal gap={4}>
+                  <ModelTag model={displayModel} />
+                  {withPluginInfo && displayPlugins?.length > 0 && (
+                    <PluginTag plugins={displayPlugins} />
+                  )}
                 </Flexbox>
               </Flexbox>
               {withSystemRole && systemRole && (
@@ -66,7 +141,7 @@ const Preview = memo<FieldType & { title?: string }>(
                 </div>
               )}
             </div>
-            <ChatList />
+            <ChatList context={context} ids={[]} messages={messages} />
             {withFooter ? (
               <Flexbox align={'center'} className={styles.footer} gap={4}>
                 <ProductLogo type={'combine'} />

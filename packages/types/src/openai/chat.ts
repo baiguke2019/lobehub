@@ -1,6 +1,15 @@
-import { LLMRoleType } from '../llm';
-import { MessageToolCall } from '../message';
-import { OpenAIFunctionCall } from './functionCall';
+import type { LLMRoleType } from '../llm';
+import type { MessageToolCall, ModelReasoning } from '../message';
+import type { OpenAIFunctionCall } from './functionCall';
+
+/** A request-local projection of tool discoveries onto their original conversation positions. */
+export interface ToolActivationContext {
+  additions: { afterToolCallId: string; instructions: string; names: string[] }[];
+  /** Leading system prompt before mid-operation tool instructions were added. */
+  system?: { current: string; initial: string };
+}
+
+export type ResolveToolActivationContext = () => Promise<ToolActivationContext | undefined>;
 
 export type ChatResponseFormat =
   | { type: 'json_object' }
@@ -33,8 +42,32 @@ interface UserMessageContentPartImage {
   };
   type: 'image_url';
 }
+interface UserMessageContentPartVideo {
+  type: 'video_url';
+  video_url: { url: string };
+}
+interface UserMessageContentPartAudio {
+  audio_url: {
+    codec?: string;
+    durationMs?: number;
+    mimeType?: string;
+    url: string;
+  };
+  type: 'audio_url';
+}
 
-export type UserMessageContentPart = UserMessageContentPartText | UserMessageContentPartImage;
+export type UserMessageContentPart =
+  | UserMessageContentPartText
+  | UserMessageContentPartImage
+  | UserMessageContentPartVideo
+  | UserMessageContentPartAudio;
+
+/** Optional prompt edits prepared from the final, paired conversation. The Responses
+ * runtime applies them only when the same request can declare all their tools inline. */
+export interface ToolActivationPlan {
+  results: { callId: string; content: string; toolNames: string[] }[];
+  system?: { original: string; replacement: string; start: number };
+}
 
 export interface OpenAIChatMessage {
   /**
@@ -47,7 +80,11 @@ export interface OpenAIChatMessage {
    * @deprecated
    */
   function_call?: OpenAIFunctionCall;
+  model?: string;
   name?: string;
+  provider?: string;
+  reasoning?: ModelReasoning;
+  reasoning_content?: string;
   /**
    * Role
    * @description Role of the message sender
@@ -55,12 +92,17 @@ export interface OpenAIChatMessage {
   role: LLMRoleType;
   tool_call_id?: string;
   tool_calls?: MessageToolCall[];
+  toolActivationPlan?: ToolActivationPlan;
 }
 
 /**
  * @title Chat Stream Payload
  */
 export interface ChatStreamPayload {
+  /**
+   * Provider deployment name
+   */
+  deploymentName?: string;
   /**
    * Whether search is enabled
    */
@@ -91,12 +133,21 @@ export interface ChatStreamPayload {
    * @default 0
    */
   presence_penalty?: number;
+  preserveThinking?: boolean;
   /**
    * @default openai
    */
   provider?: string;
-  responseMode?: 'stream' | 'json';
+  /**
+   * Responses API reasoning configuration.
+   */
+  reasoning?: {
+    effort?: string;
+    mode?: 'standard' | 'pro';
+    summary?: string;
+  };
   response_format?: ChatResponseFormat;
+  responseMode?: 'stream' | 'json';
   /**
    * @title Whether to enable streaming requests
    * @default true

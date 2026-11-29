@@ -7,7 +7,6 @@ import { GroupManagementApiName } from './types';
 export const GroupManagementIdentifier = 'lobe-group-management';
 
 export const GroupManagementManifest: BuiltinToolManifest = {
-  /* eslint-disable sort-keys-fix/sort-keys-fix */
   api: [
     // ==================== Communication Coordination ====================
     {
@@ -263,7 +262,7 @@ export const GroupManagementManifest: BuiltinToolManifest = {
     // },
     {
       description:
-        'Initiate a vote among agents on a specific question or decision. Each agent provides their choice and reasoning.',
+        'Initiate a vote among agents on a specific question or decision. Each agent provides their choice and reasoning. NOTE: voting is not yet implemented — calling this tool returns an error; use broadcast to collect opinions instead.',
       name: GroupManagementApiName.vote,
       parameters: {
         properties: {

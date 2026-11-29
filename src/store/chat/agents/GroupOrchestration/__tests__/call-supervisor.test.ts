@@ -1,11 +1,38 @@
-import type { AgentState } from '@lobechat/agent-runtime';
-import type { UIChatMessage } from '@lobechat/types';
+import { type AgentState } from '@lobechat/agent-runtime';
+import { type UIChatMessage } from '@lobechat/types';
 import { nanoid } from '@lobechat/utils';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ChatStore } from '@/store/chat/store';
+import { type ChatStore } from '@/store/chat/store';
 
 import { createGroupOrchestrationExecutors } from '../createGroupOrchestrationExecutors';
+
+const createGroupStoreOptions = (): Partial<ChatStore> => ({
+  dbMessagesMap: {
+    [`group_${TEST_IDS.GROUP_ID}_${TEST_IDS.TOPIC_ID}`]: [
+      {
+        content: 'Hello',
+        createdAt: Date.now(),
+        id: TEST_IDS.USER_MESSAGE_ID,
+        role: 'user',
+        updatedAt: Date.now(),
+      } as UIChatMessage,
+    ],
+  },
+});
+
+const createOrchestrationContext = (
+  mockStore: ChatStore,
+): Parameters<typeof createGroupOrchestrationExecutors>[0] => ({
+  get: () => mockStore,
+  messageContext: {
+    agentId: TEST_IDS.GROUP_ID,
+    scope: 'group',
+    topicId: TEST_IDS.TOPIC_ID,
+  },
+  orchestrationOperationId: TEST_IDS.ORCHESTRATION_OPERATION_ID,
+  supervisorAgentId: TEST_IDS.SUPERVISOR_AGENT_ID,
+});
 
 const TEST_IDS = {
   GROUP_ID: 'test-group-id',
@@ -24,7 +51,7 @@ const createMockStore = (overrides: Partial<ChatStore> = {}): ChatStore => {
 
   return {
     dbMessagesMap: {},
-    internal_execAgentRuntime: vi.fn().mockResolvedValue(undefined),
+    executeClientAgent: vi.fn().mockResolvedValue(undefined),
     messagesMap: {},
     operations,
     startOperation: vi.fn().mockImplementation((config) => {
@@ -80,31 +107,10 @@ const createInitialState = (overrides: Partial<AgentState> = {}): AgentState => 
 
 describe('createGroupOrchestrationExecutors', () => {
   describe('call_supervisor executor', () => {
-    it('should NOT pass operationId to internal_execAgentRuntime (creates new child operation)', async () => {
-      const mockStore = createMockStore({
-        dbMessagesMap: {
-          [`group_${TEST_IDS.GROUP_ID}_${TEST_IDS.TOPIC_ID}`]: [
-            {
-              content: 'Hello',
-              createdAt: Date.now(),
-              id: TEST_IDS.USER_MESSAGE_ID,
-              role: 'user',
-              updatedAt: Date.now(),
-            } as UIChatMessage,
-          ],
-        },
-      });
+    it('should NOT pass operationId to executeClientAgent (creates new child operation)', async () => {
+      const mockStore = createMockStore(createGroupStoreOptions());
 
-      const executors = createGroupOrchestrationExecutors({
-        get: () => mockStore,
-        messageContext: {
-          agentId: TEST_IDS.GROUP_ID,
-          scope: 'group',
-          topicId: TEST_IDS.TOPIC_ID,
-        },
-        orchestrationOperationId: TEST_IDS.ORCHESTRATION_OPERATION_ID,
-        supervisorAgentId: TEST_IDS.SUPERVISOR_AGENT_ID,
-      });
+      const executors = createGroupOrchestrationExecutors(createOrchestrationContext(mockStore));
 
       const callSupervisorExecutor = executors.call_supervisor!;
 
@@ -116,12 +122,12 @@ describe('createGroupOrchestrationExecutors', () => {
         createInitialState(),
       );
 
-      // Verify internal_execAgentRuntime was called
-      expect(mockStore.internal_execAgentRuntime).toHaveBeenCalledTimes(1);
+      // Verify executeClientAgent was called
+      expect(mockStore.executeClientAgent).toHaveBeenCalledTimes(1);
 
       // Verify operationId is NOT passed (should be undefined)
       // This ensures a new child operation is created
-      const callArgs = (mockStore.internal_execAgentRuntime as any).mock.calls[0][0];
+      const callArgs = (mockStore.executeClientAgent as any).mock.calls[0][0];
       expect(callArgs.operationId).toBeUndefined();
 
       // Verify parentOperationId is passed correctly
@@ -135,30 +141,9 @@ describe('createGroupOrchestrationExecutors', () => {
     });
 
     it('should pass isSupervisor: true in context for supervisor messages metadata', async () => {
-      const mockStore = createMockStore({
-        dbMessagesMap: {
-          [`group_${TEST_IDS.GROUP_ID}_${TEST_IDS.TOPIC_ID}`]: [
-            {
-              content: 'Hello',
-              createdAt: Date.now(),
-              id: TEST_IDS.USER_MESSAGE_ID,
-              role: 'user',
-              updatedAt: Date.now(),
-            } as UIChatMessage,
-          ],
-        },
-      });
+      const mockStore = createMockStore(createGroupStoreOptions());
 
-      const executors = createGroupOrchestrationExecutors({
-        get: () => mockStore,
-        messageContext: {
-          agentId: TEST_IDS.GROUP_ID,
-          scope: 'group',
-          topicId: TEST_IDS.TOPIC_ID,
-        },
-        orchestrationOperationId: TEST_IDS.ORCHESTRATION_OPERATION_ID,
-        supervisorAgentId: TEST_IDS.SUPERVISOR_AGENT_ID,
-      });
+      const executors = createGroupOrchestrationExecutors(createOrchestrationContext(mockStore));
 
       const callSupervisorExecutor = executors.call_supervisor!;
 
@@ -170,10 +155,10 @@ describe('createGroupOrchestrationExecutors', () => {
         createInitialState(),
       );
 
-      const callArgs = (mockStore.internal_execAgentRuntime as any).mock.calls[0][0];
+      const callArgs = (mockStore.executeClientAgent as any).mock.calls[0][0];
 
       // The key assertion: isSupervisor must be true
-      // This is used by createAgentExecutors to set metadata.isSupervisor on assistant messages
+      // This is used by the client runtime host to set metadata.isSupervisor on assistant messages
       expect(callArgs.context).toMatchObject({
         agentId: TEST_IDS.SUPERVISOR_AGENT_ID,
         isSupervisor: true,
@@ -184,31 +169,10 @@ describe('createGroupOrchestrationExecutors', () => {
   });
 
   describe('call_agent executor', () => {
-    it('should NOT pass operationId to internal_execAgentRuntime (creates new child operation)', async () => {
-      const mockStore = createMockStore({
-        dbMessagesMap: {
-          [`group_${TEST_IDS.GROUP_ID}_${TEST_IDS.TOPIC_ID}`]: [
-            {
-              content: 'Hello',
-              createdAt: Date.now(),
-              id: TEST_IDS.USER_MESSAGE_ID,
-              role: 'user',
-              updatedAt: Date.now(),
-            } as UIChatMessage,
-          ],
-        },
-      });
+    it('should NOT pass operationId to executeClientAgent (creates new child operation)', async () => {
+      const mockStore = createMockStore(createGroupStoreOptions());
 
-      const executors = createGroupOrchestrationExecutors({
-        get: () => mockStore,
-        messageContext: {
-          agentId: TEST_IDS.GROUP_ID,
-          scope: 'group',
-          topicId: TEST_IDS.TOPIC_ID,
-        },
-        orchestrationOperationId: TEST_IDS.ORCHESTRATION_OPERATION_ID,
-        supervisorAgentId: TEST_IDS.SUPERVISOR_AGENT_ID,
-      });
+      const executors = createGroupOrchestrationExecutors(createOrchestrationContext(mockStore));
 
       const callAgentExecutor = executors.call_agent!;
       const targetAgentId = 'target-agent-id';
@@ -221,11 +185,11 @@ describe('createGroupOrchestrationExecutors', () => {
         createInitialState(),
       );
 
-      // Verify internal_execAgentRuntime was called
-      expect(mockStore.internal_execAgentRuntime).toHaveBeenCalledTimes(1);
+      // Verify executeClientAgent was called
+      expect(mockStore.executeClientAgent).toHaveBeenCalledTimes(1);
 
       // Verify operationId is NOT passed (should be undefined)
-      const callArgs = (mockStore.internal_execAgentRuntime as any).mock.calls[0][0];
+      const callArgs = (mockStore.executeClientAgent as any).mock.calls[0][0];
       expect(callArgs.operationId).toBeUndefined();
 
       // Verify parentOperationId is passed correctly
@@ -239,30 +203,9 @@ describe('createGroupOrchestrationExecutors', () => {
 
   describe('operation structure comparison', () => {
     it('call_supervisor and call_agent should both create independent child operations', async () => {
-      const mockStore = createMockStore({
-        dbMessagesMap: {
-          [`group_${TEST_IDS.GROUP_ID}_${TEST_IDS.TOPIC_ID}`]: [
-            {
-              content: 'Hello',
-              createdAt: Date.now(),
-              id: TEST_IDS.USER_MESSAGE_ID,
-              role: 'user',
-              updatedAt: Date.now(),
-            } as UIChatMessage,
-          ],
-        },
-      });
+      const mockStore = createMockStore(createGroupStoreOptions());
 
-      const executors = createGroupOrchestrationExecutors({
-        get: () => mockStore,
-        messageContext: {
-          agentId: TEST_IDS.GROUP_ID,
-          scope: 'group',
-          topicId: TEST_IDS.TOPIC_ID,
-        },
-        orchestrationOperationId: TEST_IDS.ORCHESTRATION_OPERATION_ID,
-        supervisorAgentId: TEST_IDS.SUPERVISOR_AGENT_ID,
-      });
+      const executors = createGroupOrchestrationExecutors(createOrchestrationContext(mockStore));
 
       // Execute call_supervisor
       await executors.call_supervisor!(
@@ -283,11 +226,11 @@ describe('createGroupOrchestrationExecutors', () => {
       );
 
       // Verify both were called
-      expect(mockStore.internal_execAgentRuntime).toHaveBeenCalledTimes(2);
+      expect(mockStore.executeClientAgent).toHaveBeenCalledTimes(2);
 
       // Get both call arguments
-      const supervisorCallArgs = (mockStore.internal_execAgentRuntime as any).mock.calls[0][0];
-      const agentCallArgs = (mockStore.internal_execAgentRuntime as any).mock.calls[1][0];
+      const supervisorCallArgs = (mockStore.executeClientAgent as any).mock.calls[0][0];
+      const agentCallArgs = (mockStore.executeClientAgent as any).mock.calls[1][0];
 
       // Both should NOT have operationId (create new child operations)
       expect(supervisorCallArgs.operationId).toBeUndefined();

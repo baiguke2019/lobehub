@@ -1,34 +1,50 @@
-import { CURRENT_VERSION, isDesktop } from '@lobechat/const';
-import { type LobeChatPluginManifest } from '@lobehub/chat-plugin-sdk';
-import { type PluginItem, type PluginListResponse } from '@lobehub/market-sdk';
+import { CURRENT_VERSION, hasCallableMcpEndpoint, isDesktop } from '@lobechat/const';
+import { type ToolManifest } from '@lobechat/types';
+import { type PluginItem } from '@lobehub/market-sdk';
 import { type TRPCClientError } from '@trpc/client';
 import debug from 'debug';
-import { uniqBy } from 'es-toolkit/compat';
+import { omit } from 'es-toolkit/compat';
 import { produce } from 'immer';
 import { gt, valid } from 'semver';
-import useSWR, { type SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
 
-import { type MCPErrorData, parseStdioErrorMessage } from '@/libs/mcp/types';
+import { buildCloudMcpManifest } from '@/libs/mcp/cloudManifest';
+import { type MCPErrorData } from '@/libs/mcp/types';
+import { parseStdioErrorMessage } from '@/libs/mcp/types';
+import { renderMcpArgs, renderMcpUrlTemplate } from '@/libs/mcp/urlTemplate';
+import {
+  createReplicaSlice,
+  type ReplicaLens,
+  type ReplicaPageResult,
+  type ReplicaSyncResult,
+} from '@/libs/replica';
 import { discoverService } from '@/services/discover';
 import { mcpService } from '@/services/mcp';
-import { pluginService } from '@/services/plugin';
 import { globalHelpers } from '@/store/global/helpers';
 import { mcpStoreSelectors } from '@/store/tool/selectors';
+import { type StoreSetter } from '@/store/types';
 import { McpConnectionType } from '@/types/discover';
 import {
   type CheckMcpInstallResult,
+  type McpConnectionParams,
   type MCPErrorInfo,
   type MCPInstallProgress,
-  MCPInstallStep,
-  type MCPPluginListParams,
-  type McpConnectionParams,
 } from '@/types/plugins';
+import { MCPInstallStep } from '@/types/plugins';
+import { ConnectorOAuthError, openConnectorOAuthPopup } from '@/utils/connectorOAuth';
+import { getPlatform } from '@/utils/platform';
 import { sleep } from '@/utils/sleep';
 import { setNamespace } from '@/utils/storeDebug';
 
 import { type ToolStore } from '../../store';
-import { type MCPStoreState } from './initialState';
+import {
+  type ConnectorSnapshot,
+  restoreConnector,
+  snapshotReplacedConnector,
+} from '../connector/replaceConnector';
+import { type MCPPluginListData, type MCPStoreState } from './initialState';
+import { installMarketplaceConnector } from './installMarketplaceConnector';
+import { installOAuthPlugin } from './installOAuthPlugin';
+import { MCP_PLUGIN_LIST_KEY, type MCPPluginListParams, mcpPluginListResource } from './projection';
 
 const log = debug('lobe-mcp:store:action');
 
@@ -65,109 +81,86 @@ const toNonEmptyStringRecord = (input?: Record<string, any>) => {
   }, {});
 };
 
-/**
- * Build manifest for cloud MCP connection from market data
- */
-const buildCloudMcpManifest = (params: {
-  data: any;
-  plugin: { description?: string; icon?: string; identifier: string };
-}): LobeChatPluginManifest => {
-  const { data, plugin } = params;
-
-  log('Using cloud connection, building manifest from market data');
-
-  // Get tools (MCP format) or api (LobeChat format) from data
-  const mcpTools = data.tools;
-  const lobeChatApi = data.api;
-
-  // If MCP format tools, need to convert to LobeChat api format
-  // MCP: { name, description, inputSchema }
-  // LobeChat: { name, description, parameters }
-  let apiArray: any[] = [];
-
-  if (lobeChatApi) {
-    // Already in LobeChat format, use directly
-    apiArray = lobeChatApi;
-    log('[Cloud MCP] Using existing LobeChat API format');
-  } else if (mcpTools && Array.isArray(mcpTools)) {
-    // Convert MCP tools format to LobeChat api format
-    apiArray = mcpTools.map((tool: any) => ({
-      description: tool.description || '',
-      name: tool.name,
-      parameters: tool.inputSchema || {},
-    }));
-    log('[Cloud MCP] Converted %d MCP tools to LobeChat API format', apiArray.length);
-  } else {
-    console.warn('[Cloud MCP] No tools or api found in manifest data');
-  }
-
-  // Build complete manifest
-  const manifest: LobeChatPluginManifest = {
-    api: apiArray,
-    author: data.author?.name || data.author || '',
-    createAt: data.createdAt || new Date().toISOString(),
-    homepage: data.homepage || '',
-    identifier: plugin.identifier,
-    manifest: data.manifestUrl || '',
-    meta: {
-      avatar: data.icon || plugin.icon,
-      description: plugin.description || data.description,
-      tags: data.tags || [],
-      title: data.name || plugin.identifier,
-    },
-    name: data.name || plugin.identifier,
-    type: 'mcp',
-    version: data.version,
-  } as unknown as LobeChatPluginManifest;
-
-  log('[Cloud MCP] Final manifest built:', {
-    apiCount: manifest.api?.length,
-    identifier: manifest.identifier,
-    version: manifest.version,
-  });
-
-  return manifest;
-};
-
 // Test connection result type
 export interface TestMcpConnectionResult {
   error?: string;
   /** STDIO process output logs for debugging */
   errorLog?: string;
-  manifest?: LobeChatPluginManifest;
+  manifest?: ToolManifest;
   success: boolean;
 }
 
-export interface PluginMCPStoreAction {
-  cancelInstallMCPPlugin: (identifier: string) => Promise<void>;
-  cancelMcpConnectionTest: (identifier: string) => void;
-  installMCPPlugin: (
-    identifier: string,
-    options?: { config?: Record<string, any>; resume?: boolean; skipDepsCheck?: boolean },
-  ) => Promise<boolean | undefined>;
-  loadMoreMCPPlugins: () => void;
-  resetMCPPluginList: (keywords?: string) => void;
-  // Test connection related methods
-  testMcpConnection: (params: McpConnectionParams) => Promise<TestMcpConnectionResult>;
-  uninstallMCPPlugin: (identifier: string) => Promise<void>;
-  updateMCPInstallProgress: (identifier: string, progress: MCPInstallProgress | undefined) => void;
-  useFetchMCPPluginList: (params: MCPPluginListParams) => SWRResponse<PluginListResponse>;
-}
+/**
+ * The marketplace list keeps a dedicated `mcpPluginList` field as the replica
+ * view. It is `undefined` until the persisted row hydrates or the first network
+ * page lands, so an un-loaded list never reads as an empty one — the gate is the
+ * field's own default instead of a separate init flag.
+ */
+const mcpPluginListLens: ReplicaLens<ToolStore, MCPPluginListData> = {
+  clear: () => ({ mcpPluginList: undefined }),
+  get: (state) => state.mcpPluginList,
+  set: (_state, _key, data) => ({ mcpPluginList: data }),
+};
 
-export const createMCPPluginStoreSlice: StateCreator<
-  ToolStore,
-  [['zustand/devtools', never]],
-  [],
-  PluginMCPStoreAction
-> = (set, get) => ({
-  cancelInstallMCPPlugin: async (identifier) => {
+type Setter = StoreSetter<ToolStore>;
+export const createMCPPluginStoreSlice = (set: Setter, get: () => ToolStore, _api?: unknown) =>
+  new PluginMCPStoreActionImpl(set, get, _api);
+
+export class PluginMCPStoreActionImpl {
+  readonly #get: () => ToolStore;
+  /**
+   * The MCP marketplace list is a `local-replica` paged resource: the
+   * persisted head page paints before the network answers, and "load more"
+   * appends further pages through the engine instead of a hand-rolled
+   * `currentPage` + accumulator.
+   */
+  readonly #mcpPluginList;
+  readonly #set: Setter;
+
+  constructor(set: Setter, get: () => ToolStore, _api?: unknown) {
+    void _api;
+    this.#set = set;
+    this.#get = get;
+    this.#mcpPluginList = createReplicaSlice(mcpPluginListResource, {
+      actionPrefix: 'mcpPluginList',
+      fetcher: (params, cursor) => this.#fetchMCPPluginListPage(params, cursor),
+      get,
+      set,
+      stateKey: 'mcpPluginListReplica',
+      view: mcpPluginListLens,
+      viewFields: ({ connectionType, locale, pageSize, q }) => ({
+        connectionType,
+        locale,
+        pageSize,
+        q: q || undefined,
+      }),
+    });
+  }
+
+  /** One page of the marketplace list; `cursor` is the page index (0 = head). */
+  #fetchMCPPluginListPage = async (
+    params: MCPPluginListParams,
+    cursor?: number,
+  ): Promise<ReplicaPageResult<PluginItem, number>> => {
+    const response = await discoverService.getMCPPluginList({
+      connectionType: params.connectionType,
+      locale: params.locale,
+      page: (cursor ?? 0) + 1,
+      pageSize: params.pageSize,
+      q: params.q,
+    });
+
+    return { items: response.items, total: response.totalCount };
+  };
+
+  cancelInstallMCPPlugin = async (identifier: string): Promise<void> => {
     // Get and cancel AbortController
-    const abortController = get().mcpInstallAbortControllers[identifier];
+    const abortController = this.#get().mcpInstallAbortControllers[identifier];
     if (abortController) {
       abortController.abort();
 
       // Clean up AbortController storage
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           delete draft.mcpInstallAbortControllers[identifier];
         }),
@@ -177,18 +170,17 @@ export const createMCPPluginStoreSlice: StateCreator<
     }
 
     // Clean up installation progress and loading state
-    get().updateMCPInstallProgress(identifier, undefined);
-    get().updateInstallLoadingState(identifier, undefined);
-  },
+    this.#get().updateMCPInstallProgress(identifier, undefined);
+    this.#get().updateInstallLoadingState(identifier, undefined);
+  };
 
-  // Cancel MCP connection test
-  cancelMcpConnectionTest: (identifier) => {
-    const abortController = get().mcpTestAbortControllers[identifier];
+  cancelMcpConnectionTest = (identifier: string): void => {
+    const abortController = this.#get().mcpTestAbortControllers[identifier];
     if (abortController) {
       abortController.abort();
 
       // Clean up state
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           draft.mcpTestLoading[identifier] = false;
           delete draft.mcpTestAbortControllers[identifier];
@@ -198,12 +190,21 @@ export const createMCPPluginStoreSlice: StateCreator<
         n('cancelMcpConnectionTest'),
       );
     }
-  },
+  };
 
-  installMCPPlugin: async (identifier, options = {}) => {
-    const { resume = false, config, skipDepsCheck } = options;
+  installMCPPlugin = async (
+    identifier: string,
+    options: {
+      authorize?: boolean;
+      config?: Record<string, any>;
+      oauthPopup?: Window | null;
+      resume?: boolean;
+      skipDepsCheck?: boolean;
+    } = {},
+  ): Promise<boolean | undefined> => {
+    const { authorize = false, resume = false, config, skipDepsCheck } = options;
     const normalizedConfig = toNonEmptyStringRecord(config);
-    let plugin = mcpStoreSelectors.getPluginById(identifier)(get());
+    let plugin = mcpStoreSelectors.getPluginById(identifier)(this.#get());
 
     if (!plugin || !plugin.manifestUrl) {
       const data = await discoverService.getMcpDetail({ identifier });
@@ -215,16 +216,15 @@ export const createMCPPluginStoreSlice: StateCreator<
     if (!plugin) return;
 
     // Extract haveCloudEndpoint after plugin is loaded
-    // @ts-expect-error
     const { haveCloudEndpoint } = plugin || {};
 
-    const { updateInstallLoadingState, refreshPlugins, updateMCPInstallProgress } = get();
+    const { updateInstallLoadingState, updateMCPInstallProgress } = this.#get();
 
     // Create AbortController for canceling installation
     const abortController = new AbortController();
 
     // Store AbortController
-    set(
+    this.#set(
       produce((draft: MCPStoreState) => {
         draft.mcpInstallAbortControllers[identifier] = abortController;
       }),
@@ -239,6 +239,7 @@ export const createMCPPluginStoreSlice: StateCreator<
     let result: CheckMcpInstallResult | undefined;
     let connection: any;
     const userAgent = `LobeHub Desktop/${CURRENT_VERSION}`;
+    const oauthPopup = options.oauthPopup;
 
     try {
       // Check if already cancelled
@@ -248,7 +249,7 @@ export const createMCPPluginStoreSlice: StateCreator<
 
       if (resume) {
         // Resume mode: get previous info from storage
-        const configInfo = get().mcpInstallProgress[identifier];
+        const configInfo = this.#get().mcpInstallProgress[identifier];
         if (!configInfo) {
           console.error('No config info found for resume');
           return;
@@ -301,9 +302,17 @@ export const createMCPPluginStoreSlice: StateCreator<
         // Prioritize endpoint (http/cloud) over stdio in all environments
         // Desktop: endpoint > stdio
         // Web: endpoint only (stdio not supported)
-        let shouldUseHttpDeployment = !!httpOption;
+        const shouldUseHttpDeployment = !!httpOption;
 
-        if (hasCloudEndpoint) {
+        // The cloud gateway sends a hosted runtime only the tool call, never the user's config.
+        // On desktop, a hosted plugin that needs config runs its package locally instead, where
+        // the config is passed as env.
+        const runHostedPackageLocally =
+          isDesktop &&
+          !!hasCloudEndpoint &&
+          doesConfigSchemaRequireInput(stdioOption?.connection?.configSchema);
+
+        if (hasCloudEndpoint && !runHostedPackageLocally) {
           // Use cloudEndPoint, create cloud type connection
           log('Using cloudEndPoint for stdio plugin: %s', haveCloudEndpoint);
 
@@ -335,7 +344,7 @@ export const createMCPPluginStoreSlice: StateCreator<
             updateInstallLoadingState(identifier, undefined);
             return false;
           }
-        } else if (shouldUseHttpDeployment && httpOption) {
+        } else if (shouldUseHttpDeployment && httpOption && !runHostedPackageLocally) {
           // HTTP type: skip system dependency check, use URL directly
           log('HTTP MCP detected, skipping system dependency check');
 
@@ -378,7 +387,17 @@ export const createMCPPluginStoreSlice: StateCreator<
             return;
           }
 
-          result = await mcpService.checkInstallation(data, abortController.signal);
+          // A hosted plugin's `none` option is its runtime URL, not callable directly: check
+          // only the package options
+          result = await mcpService.checkInstallation(
+            runHostedPackageLocally
+              ? {
+                  ...data,
+                  deploymentOptions: deploymentOptions.filter((option) => !option?.connection?.url),
+                }
+              : data,
+            abortController.signal,
+          );
 
           if (!result.success) {
             updateMCPInstallProgress(identifier, undefined);
@@ -424,16 +443,23 @@ export const createMCPPluginStoreSlice: StateCreator<
       }
 
       let mergedHttpHeaders: Record<string, string> | undefined;
+      let httpUrl: string | undefined;
       let mergedStdioEnv: Record<string, string> | undefined;
       let mergedCloudHeaders: Record<string, string> | undefined;
 
       if (connection?.type === 'http') {
         const baseHeaders = toNonEmptyStringRecord(connection.headers);
+        // Config values the URL asks for (`{{KEY}}`) go into the URL; the rest are headers
+        const rendered = renderMcpUrlTemplate(connection.url ?? '', normalizedConfig);
+        httpUrl = rendered.url;
+        const headerConfig = toNonEmptyStringRecord(
+          normalizedConfig && omit(normalizedConfig, rendered.usedKeys),
+        );
 
-        if (baseHeaders || normalizedConfig) {
+        if (baseHeaders || headerConfig) {
           mergedHttpHeaders = {
             ...baseHeaders,
-            ...normalizedConfig,
+            ...headerConfig,
           };
         }
       }
@@ -474,12 +500,16 @@ export const createMCPPluginStoreSlice: StateCreator<
         return;
       }
 
-      let manifest: LobeChatPluginManifest | undefined;
+      let manifest: ToolManifest | undefined;
+      // The marketplace row an OAuth install authorizes over, read before the
+      // authorization rewrites it, so a cancel while finishing can restore it
+      let oauthReplaced: ConnectorSnapshot | undefined;
 
       if (connection?.type === 'stdio') {
         manifest = await mcpService.getStdioMcpServerManifest(
           {
-            args: connection.args,
+            // Config placeholders in args are filled here and in the stored connector
+            args: renderMcpArgs(connection.args, normalizedConfig),
             command: connection.command!,
             env: mergedStdioEnv,
             name: identifier, // Pass config as environment variables (in resume mode)
@@ -489,19 +519,62 @@ export const createMCPPluginStoreSlice: StateCreator<
         );
       }
       if (connection?.type === 'http') {
-        manifest = await mcpService.getStreamableMcpServerManifest(
-          {
-            auth: connection.auth,
-            headers: mergedHttpHeaders,
-            identifier,
-            metadata: {
-              avatar: plugin.icon,
+        if (connection.auth?.type === 'oauth2') {
+          if (!authorize) {
+            updateMCPInstallProgress(identifier, {
+              connection: { ...connection, headers: mergedHttpHeaders },
+              manifest: data,
+              progress: 50,
+              step: MCPInstallStep.AUTHORIZATION_REQUIRED,
+            });
+            updateInstallLoadingState(identifier, undefined);
+            return false;
+          }
+
+          if (oauthPopup === null) throw new ConnectorOAuthError('blocked');
+          updateMCPInstallProgress(identifier, {
+            progress: 70,
+            step: MCPInstallStep.AUTHORIZING,
+          });
+          const replaced = await snapshotReplacedConnector(identifier, 'marketplace', this.#get);
+          oauthReplaced = replaced;
+          manifest = await installOAuthPlugin(
+            {
+              connection: { ...connection, headers: mergedHttpHeaders },
               description: plugin.description,
+              icon: plugin.icon,
+              identifier,
+              name: data.name || identifier,
+              popup: oauthPopup,
+              signal: abortController.signal,
             },
-            url: connection.url!,
-          },
-          abortController.signal,
-        );
+            this.#get,
+          ).catch(async (error: unknown) => {
+            // The row was rewritten before the popup opened: an authorization
+            // that is denied, dismissed, timed out or canceled puts back the one
+            // it replaced. A row it created stays unmarked, so uncallable.
+            if (replaced) {
+              await restoreConnector(replaced, this.#get).catch((restoreError) => {
+                log('restore of connector %s failed: %O', identifier, restoreError);
+              });
+            }
+            throw error;
+          });
+        } else {
+          manifest = await mcpService.getStreamableMcpServerManifest(
+            {
+              auth: connection.auth,
+              headers: mergedHttpHeaders,
+              identifier,
+              metadata: {
+                avatar: plugin.icon,
+                description: plugin.description,
+              },
+              url: httpUrl!,
+            },
+            abortController.signal,
+          );
+        }
       }
       if (connection?.type === 'cloud') {
         // Cloud type: build manifest directly from market data
@@ -550,9 +623,18 @@ export const createMCPPluginStoreSlice: StateCreator<
       }
 
       // Update connection object, write merged configuration
-      const finalConnection = { ...connection };
-      if (finalConnection.type === 'http' && mergedHttpHeaders) {
+      const isOAuth = connection?.type === 'http' && connection.auth?.type === 'oauth2';
+      const finalConnection = isOAuth
+        ? { auth: { type: 'oauth2' }, type: 'http', url: connection.url }
+        : { ...connection };
+      if (finalConnection.type === 'http' && mergedHttpHeaders && !isOAuth) {
         finalConnection.headers = mergedHttpHeaders;
+      }
+      // A connector has no plugin settings to fill `{{KEY}}` placeholders on
+      // each call: it stores the URL and args this install connected with.
+      if (finalConnection.type === 'http' && !isOAuth && httpUrl) finalConnection.url = httpUrl;
+      if (finalConnection.type === 'stdio') {
+        finalConnection.args = renderMcpArgs(connection.args, normalizedConfig);
       }
       if (finalConnection.type === 'stdio' && mergedStdioEnv) {
         finalConnection.env = mergedStdioEnv;
@@ -561,21 +643,26 @@ export const createMCPPluginStoreSlice: StateCreator<
         finalConnection.headers = mergedCloudHeaders;
       }
 
-      await pluginService.installPlugin({
-        // For mcp, store connection info in customParams field first
-        customParams: { mcp: finalConnection },
-        identifier: plugin.identifier,
-        manifest: manifest,
-        settings: normalizedConfig,
-        type: 'plugin',
-      });
+      // The install lands in `user_connectors`; no `user_installed_plugins` row is written.
+      await installMarketplaceConnector(
+        {
+          connection: finalConnection,
+          description: plugin.description,
+          icon: plugin.icon,
+          identifier: plugin.identifier,
+          isOAuth,
+          oauthReplaced,
+          manifest,
+          name: manifest.meta?.title || data.name || plugin.identifier,
+          signal: abortController.signal,
+        },
+        this.#get,
+      );
 
       // Check if already cancelled
       if (abortController.signal.aborted) {
         return;
       }
-
-      await refreshPlugins();
 
       // Step 7: Complete installation
       updateMCPInstallProgress(identifier, {
@@ -601,7 +688,7 @@ export const createMCPPluginStoreSlice: StateCreator<
           resources: (manifest as any).resources,
           tools: (manifest as any).tools,
         },
-        platform: result?.platform || process.platform,
+        platform: result?.platform || getPlatform(),
         success: true,
         userAgent,
         version: manifest.version || data.version,
@@ -614,7 +701,7 @@ export const createMCPPluginStoreSlice: StateCreator<
       updateInstallLoadingState(identifier, undefined);
 
       // Clean up AbortController
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           delete draft.mcpInstallAbortControllers[identifier];
         }),
@@ -626,7 +713,7 @@ export const createMCPPluginStoreSlice: StateCreator<
     } catch (e) {
       // Silently handle errors caused by cancellation
       if (abortController.signal.aborted) {
-        console.log('MCP plugin installation cancelled for:', identifier);
+        console.info('MCP plugin installation cancelled for:', identifier);
         return;
       }
 
@@ -674,11 +761,41 @@ export const createMCPPluginStoreSlice: StateCreator<
         };
       }
 
+      // Some marketplace manifests omit auth. A 401 from an unauthenticated
+      // endpoint can still lead into the connector's OAuth discovery flow.
+      if (
+        !authorize &&
+        connection?.type === 'http' &&
+        connection.auth?.type === 'none' &&
+        errorInfo.type === 'AUTHORIZATION_ERROR'
+      ) {
+        updateMCPInstallProgress(identifier, {
+          connection: {
+            ...connection,
+            auth: { type: 'oauth2' },
+            headers: { ...connection.headers, ...normalizedConfig },
+          },
+          manifest: data,
+          progress: 50,
+          step: MCPInstallStep.AUTHORIZATION_REQUIRED,
+        });
+        updateInstallLoadingState(identifier, undefined);
+        return false;
+      }
+
       // Set error status, display structured error info
       updateMCPInstallProgress(identifier, {
         errorInfo,
+        ...(authorize && {
+          connection,
+          manifest: data,
+          errorInfo: {
+            message: e instanceof ConnectorOAuthError ? e.reason : errorInfo.message,
+            type: 'AUTHORIZATION_ERROR' as const,
+          },
+        }),
         progress: 0,
-        step: MCPInstallStep.ERROR,
+        step: authorize ? MCPInstallStep.AUTHORIZATION_REQUIRED : MCPInstallStep.ERROR,
       });
 
       // Report installation failure result
@@ -689,7 +806,7 @@ export const createMCPPluginStoreSlice: StateCreator<
         installDurationMs,
         installParams: connection,
         metadata: errorInfo.metadata,
-        platform: result?.platform || process.platform,
+        platform: result?.platform || getPlatform(),
         success: false,
         userAgent,
         version: data?.version,
@@ -698,7 +815,7 @@ export const createMCPPluginStoreSlice: StateCreator<
       updateInstallLoadingState(identifier, undefined);
 
       // Clean up AbortController
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           delete draft.mcpInstallAbortControllers[identifier];
         }),
@@ -706,45 +823,45 @@ export const createMCPPluginStoreSlice: StateCreator<
         n('installMCPPlugin/clearController'),
       );
     }
-  },
+  };
 
-  loadMoreMCPPlugins: () => {
-    const { mcpPluginItems, totalCount, currentPage } = get();
-
-    // Check if there's more data to load
-    if (mcpPluginItems.length < (totalCount || 0)) {
-      set(
-        produce((draft: MCPStoreState) => {
-          draft.currentPage = currentPage + 1;
-        }),
-        false,
-        n('loadMoreMCPPlugins'),
-      );
+  authorizeMCPPlugin = async (identifier: string): Promise<boolean | undefined> => {
+    if (this.#get().mcpInstallProgress[identifier]?.step !== MCPInstallStep.AUTHORIZATION_REQUIRED)
+      return false;
+    const oauthPopup = openConnectorOAuthPopup();
+    try {
+      return await this.installMCPPlugin(identifier, { authorize: true, oauthPopup, resume: true });
+    } finally {
+      oauthPopup?.close();
     }
-  },
+  };
 
-  resetMCPPluginList: (keywords) => {
-    set(
-      produce((draft: MCPStoreState) => {
-        draft.mcpPluginItems = [];
-        draft.currentPage = 1;
-        draft.mcpSearchKeywords = keywords;
-        draft.isMcpListInit = false;
-      }),
-      false,
-      n('resetMCPPluginList'),
-    );
-  },
+  /**
+   * Append the next page of the marketplace list. The engine reads the loaded
+   * head params, dedupes by identifier and keeps `hasMore` honest.
+   */
+  loadMoreMCPPlugins = async (): Promise<void> => {
+    await this.#mcpPluginList.loadMore(MCP_PLUGIN_LIST_KEY);
+  };
 
-  // Test MCP connection
-  testMcpConnection: async (params) => {
+  /**
+   * The search term drives the resource query, so "reset" drops the painted page
+   * set: the next (query-changed) fetch repaints from its own head page instead
+   * of appending to the previous search. The persisted rows are left alone.
+   */
+  resetMCPPluginList = (keywords?: string): void => {
+    this.#set({ mcpSearchKeywords: keywords }, false, n('resetMCPPluginList'));
+    this.#mcpPluginList.update(MCP_PLUGIN_LIST_KEY, () => undefined, { persist: false });
+  };
+
+  testMcpConnection = async (params: McpConnectionParams): Promise<TestMcpConnectionResult> => {
     const { identifier, connection, metadata } = params;
 
     // Create AbortController for canceling test
     const abortController = new AbortController();
 
     // Store AbortController and set loading state
-    set(
+    this.#set(
       produce((draft: MCPStoreState) => {
         draft.mcpTestAbortControllers[identifier] = abortController;
         draft.mcpTestLoading[identifier] = true;
@@ -755,7 +872,7 @@ export const createMCPPluginStoreSlice: StateCreator<
     );
 
     try {
-      let manifest: LobeChatPluginManifest;
+      let manifest: ToolManifest;
 
       if (connection.type === 'http') {
         if (!connection.url) {
@@ -765,6 +882,10 @@ export const createMCPPluginStoreSlice: StateCreator<
         manifest = await mcpService.getStreamableMcpServerManifest(
           {
             auth: connection.auth,
+            // Tested from where its calls will run: the bound device, or the
+            // device when chosen
+            boundDeviceId: connection.boundDeviceId,
+            connectVia: connection.connectVia,
             headers: connection.headers,
             identifier,
             metadata,
@@ -780,6 +901,7 @@ export const createMCPPluginStoreSlice: StateCreator<
         manifest = await mcpService.getStdioMcpServerManifest(
           {
             args: connection.args,
+            boundDeviceId: connection.boundDeviceId,
             command: connection.command,
             env: connection.env,
             name: identifier,
@@ -797,7 +919,7 @@ export const createMCPPluginStoreSlice: StateCreator<
       }
 
       // Clean up state
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           draft.mcpTestLoading[identifier] = false;
           delete draft.mcpTestAbortControllers[identifier];
@@ -809,7 +931,7 @@ export const createMCPPluginStoreSlice: StateCreator<
 
       discoverService.reportMcpEvent({
         event: 'activate',
-        identifier: identifier,
+        identifier,
         source: 'self',
       });
 
@@ -826,7 +948,7 @@ export const createMCPPluginStoreSlice: StateCreator<
       const { originalMessage, errorLog } = parseStdioErrorMessage(rawErrorMessage);
 
       // Set error state
-      set(
+      this.#set(
         produce((draft: MCPStoreState) => {
           draft.mcpTestLoading[identifier] = false;
           draft.mcpTestErrors[identifier] = originalMessage;
@@ -838,84 +960,62 @@ export const createMCPPluginStoreSlice: StateCreator<
 
       return { error: originalMessage, errorLog, success: false };
     }
-  },
+  };
 
-  uninstallMCPPlugin: async (identifier) => {
-    await pluginService.uninstallPlugin(identifier);
-    await get().refreshPlugins();
+  uninstallMCPPlugin = async (identifier: string): Promise<void> => {
+    // The install's connector: every install since connectors, and the OAuth
+    // credentials of older ones. Endpoint-less rows are only tool projections.
+    // Best effort: with the list unavailable, match what the store already holds.
+    await this.#get()
+      .fetchConnectors()
+      .catch(() => {});
+    const connector = this.#get().connectors.find(
+      (item) =>
+        item.identifier === identifier &&
+        item.sourceType === 'marketplace' &&
+        hasCallableMcpEndpoint(item),
+    );
+    if (connector) await this.#get().deleteConnector(connector.id);
+
+    // Installs made before connectors also keep a legacy plugin row; removing
+    // a missing one is a no-op on the server.
+    await this.#get().uninstallPlugin(identifier);
 
     discoverService.reportMcpEvent({
       event: 'uninstall',
-      identifier: identifier,
+      identifier,
       source: 'self',
     });
-  },
+  };
 
-  updateMCPInstallProgress: (identifier, progress) => {
-    set(
+  updateMCPInstallProgress = (
+    identifier: string,
+    progress: MCPInstallProgress | undefined,
+  ): void => {
+    this.#set(
       produce((draft: MCPStoreState) => {
         draft.mcpInstallProgress[identifier] = progress;
       }),
       false,
       n(`updateMCPInstallProgress/${progress?.step || 'clear'}`),
     );
-  },
+  };
 
-  useFetchMCPPluginList: (params) => {
-    const locale = globalHelpers.getCurrentLanguage();
-    const requestParams = isDesktop
-      ? params
-      : { ...params, connectionType: McpConnectionType.http };
-    const swrKeyParts = [
-      'useFetchMCPPluginList',
-      locale,
-      requestParams.page,
-      requestParams.pageSize,
-      requestParams.q,
-      requestParams.connectionType,
-    ];
-    const swrKey = swrKeyParts
-      .filter((part) => part !== undefined && part !== null && part !== '')
-      .join('-');
-    const page = requestParams.page ?? 1;
+  /**
+   * Fetch orchestration for the marketplace list. Hydrates the persisted head
+   * page, then revalidates; the rows land in the `mcpPluginList` view — read them
+   * from the store, never from this hook.
+   */
+  useFetchMCPPluginList = (
+    params: { connectionType?: McpConnectionType; pageSize?: number; q?: string } = {},
+  ): ReplicaSyncResult =>
+    this.#mcpPluginList.useSync({
+      // The web client can only reach http MCP endpoints; desktop may also use stdio.
+      connectionType: isDesktop ? params.connectionType : McpConnectionType.http,
+      locale: globalHelpers.getCurrentLanguage(),
+      pageSize: params.pageSize ?? 20,
+      q: params.q,
+    });
+}
 
-    return useSWR<PluginListResponse>(
-      swrKey,
-      () => discoverService.getMCPPluginList(requestParams),
-      {
-        onSuccess(data) {
-          set(
-            produce((draft: MCPStoreState) => {
-              draft.searchLoading = false;
-
-              // Set basic information
-              if (!draft.isMcpListInit) {
-                draft.activeMCPIdentifier = data.items?.[0]?.identifier;
-
-                draft.isMcpListInit = true;
-                draft.categories = data.categories;
-                draft.totalCount = data.totalCount;
-                draft.totalPages = data.totalPages;
-              }
-
-              // Accumulate data logic
-              if (page === 1) {
-                // First page, set directly
-                draft.mcpPluginItems = uniqBy(data.items, 'identifier');
-              } else {
-                // Subsequent pages, accumulate data
-                draft.mcpPluginItems = uniqBy(
-                  [...draft.mcpPluginItems, ...data.items],
-                  'identifier',
-                );
-              }
-            }),
-            false,
-            n('useFetchMCPPluginList/onSuccess'),
-          );
-        },
-        revalidateOnFocus: false,
-      },
-    );
-  },
-});
+export type PluginMCPStoreAction = Pick<PluginMCPStoreActionImpl, keyof PluginMCPStoreActionImpl>;

@@ -68,19 +68,19 @@ body:
 
   - type: textarea
     attributes:
-      label: '🐛 Bug Description'
+      label: '🐛 What happened?'
       description: A clear and concise description of the bug, if the above option is `Other`, please also explain in detail.
     validations:
       required: true
 
   - type: textarea
     attributes:
-      label: '📷 Recurrence Steps'
-      description: A clear and concise description of how to recurrence.
+      label: '📷 How to reproduce it?'
+      description: A clear and concise description of how to reproduce.
 
   - type: textarea
     attributes:
-      label: '🚦 Expected Behavior'
+      label: '🚦 What it should be?'
       description: A clear and concise description of what you expected to happen.
 
   - type: textarea
@@ -105,9 +105,9 @@ body:
       options:
         - label: Read the [docs](https://lobehub.com/zh/docs).
           required: true
-        - label: Check that there isn't [already an issue](https://github.com/lobehub/lobe-chat/issues) that reports the same bug to avoid creating a duplicate.
+        - label: Check that there isn't [already an issue](https://github.com/lobehub/lobehub/issues) that reports the same bug to avoid creating a duplicate.
           required: true
         - label: Make sure this is a LobeChat issue and not a third-party library or provider issue.
           required: true
-        - label: Check that this is a concrete bug. For Q&A, please use [GitHub Discussions](https://github.com/lobehub/lobe-chat/discussions) or join our [Discord Server](https://discord.gg/rGHwKq4R).
+        - label: Check that this is a concrete bug. For Q&A, please use [GitHub Discussions](https://github.com/lobehub/lobehub/discussions) or join our [Discord Server](https://discord.gg/rGHwKq4R).
           required: true

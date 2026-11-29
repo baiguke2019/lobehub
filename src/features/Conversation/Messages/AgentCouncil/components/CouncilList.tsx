@@ -1,8 +1,7 @@
 'use client';
 
 import { type UIChatMessage } from '@lobechat/types';
-import { Flexbox } from '@lobehub/ui';
-import { Divider } from 'antd';
+import { Divider, Flexbox } from '@lobehub/ui';
 import isEqual from 'fast-deep-equal';
 import { Fragment, memo } from 'react';
 
@@ -69,11 +68,11 @@ const CouncilList = memo<CouncilListProps>(({ members, displayMode, activeTab })
                   <Flexbox
                     gap={12}
                     key={member.id}
+                    width={`min(${MIN_WIDTH}px, 100%)`}
                     style={{
                       minWidth: MIN_WIDTH,
                       position: 'relative',
                     }}
-                    width={`min(${MIN_WIDTH}px, 100%)`}
                   >
                     <CouncilMember index={idx} item={member} />
                   </Flexbox>
@@ -81,7 +80,7 @@ const CouncilList = memo<CouncilListProps>(({ members, displayMode, activeTab })
                     <Divider
                       dashed
                       orientation={'vertical'}
-                      style={{ height: 'unset', marginInline: 16 }}
+                      style={{ alignSelf: 'stretch', height: 'unset', marginInline: 16 }}
                     />
                   )}
                 </Fragment>

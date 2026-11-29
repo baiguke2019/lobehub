@@ -1,6 +1,6 @@
-import { Flexbox } from '@lobehub/ui';
-import { useResponsive } from 'antd-style';
-import { type ReactNode, memo, useMemo } from 'react';
+import { Flexbox, useResponsive } from '@lobehub/ui';
+import { type ReactNode } from 'react';
+import { memo, useMemo } from 'react';
 
 import Grid from './Grid';
 import { MAX_SIZE_DESKTOP, MAX_SIZE_MOBILE } from './style';

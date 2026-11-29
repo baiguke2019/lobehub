@@ -1,4 +1,9 @@
-import type { FilesTabs, SortType } from '@/types/files';
+import {
+  type FilesTabs,
+  type FileUploader,
+  type ResourceSourceFilter,
+  type SortType,
+} from '@/types/files';
 
 /**
  * Unified resource item that represents both files and documents
@@ -10,16 +15,18 @@ export interface ResourceItem {
     error?: Error;
     isPending: boolean;
     lastSyncAttempt?: Date;
+    queryKey?: string;
     retryCount: number;
   };
 
   chunkCount?: number | null;
-  chunkTaskId?: string | null;
   chunkingError?: any | null;
   chunkingStatus?: string | null;
+  chunkTaskId?: string | null;
 
   // Document-specific (optional)
   content?: string | null;
+  contentPreview?: string | null;
   // Timestamps
   createdAt: Date;
 
@@ -28,11 +35,16 @@ export interface ResourceItem {
 
   embeddingStatus?: string | null;
   embeddingTaskId?: string | null;
+  fileId?: string | null;
   fileType: string;
   finishEmbedding?: boolean;
+  /** Whether any document or file sits under this row, so a page can expand like a folder. */
+  hasChildren?: boolean;
   // Identity
   id: string;
   knowledgeBaseId?: string;
+  /** Knowledge bases the row is filed into; the drive tags rows with them. */
+  knowledgeBaseIds?: string[];
   // Metadata
   metadata?: Record<string, any>;
   // Real ID or temp-resource-{timestamp}-{random}
@@ -49,41 +61,47 @@ export interface ResourceItem {
   title?: string;
 
   updatedAt: Date;
+  uploader?: FileUploader | null;
 
   // File-specific (optional)
   url?: string;
-}
 
-/**
- * Sync operation queued for background processing
- */
-export interface SyncOperation {
-  id: string;
-  payload: any;
-  reject?: (reason?: any) => void;
-  // Promise resolver for async operations
-  resolve?: (value?: any) => void;
-  // Operation ID (sync-{resourceId}-{timestamp})
-  resourceId: string;
-  retryCount: number;
-  timestamp: Date;
-  // Resource ID (temp or real)
-  type: 'create' | 'update' | 'delete' | 'move';
+  // Workspace ownership (used by the Item components to decide whether to
+  // render the private-lock badge). `userId` is the creator; `visibility` is
+  // scoped to workspace mode — `null` when the row is in personal mode.
+  userId?: string | null;
+  visibility?: 'private' | 'public' | null;
 }
 
 /**
  * Query parameters for fetching resources
  */
+export type ResourceSorter = 'custom' | 'name' | 'createdAt' | 'size';
+
 export interface ResourceQueryParams {
   category?: FilesTabs;
+  /** Drive listing: uploaded files and the folders that hold them, no pages. */
+  filesOnly?: boolean;
+  includeContentPreview?: boolean;
   libraryId?: string;
   limit?: number;
   offset?: number;
   parentId?: string | null;
   q?: string;
   showFilesInKnowledgeBase?: boolean;
+  sorter?: ResourceSorter;
   sortType?: SortType;
-  sorter?: 'name' | 'createdAt' | 'size';
+  /**
+   * Origin narrowing driven by the explorer's source filter chips
+   * (all / AI-generated / uploaded / acceptance evidence).
+   */
+  sourceFilter?: ResourceSourceFilter;
+  /**
+   * Workspace-mode visibility narrowing driven by the Sidebar mode toggle.
+   * `'private'` shows the caller's own private rows; `'public'` shows
+   * workspace-shared rows. Omitted in personal mode.
+   */
+  visibility?: 'private' | 'public';
 }
 
 /**
@@ -98,6 +116,12 @@ export interface CreateFileParams {
   size: number;
   sourceType: 'file';
   url: string;
+  /**
+   * Optional workspace visibility carried through the optimistic path so the
+   * lock badge stays consistent while the create request is in flight.
+   * Server-side default kicks in when omitted.
+   */
+  visibility?: 'private' | 'public';
 }
 
 /**

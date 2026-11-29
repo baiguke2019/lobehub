@@ -1,39 +1,40 @@
-import { Flexbox, Modal } from '@lobehub/ui';
+import { createModal, Flexbox, type ModalInstance } from '@lobehub/ui';
+import { t } from 'i18next';
 import { memo } from 'react';
-import { useTranslation } from 'react-i18next';
 
 import { useServerConfigStore } from '@/store/serverConfig';
 
+import { type PickerKind } from './filterPickerItems';
 import List from './List';
 
-interface AttachKnowledgeModalProps {
-  open?: boolean;
-  setOpen: (open: boolean) => void;
-}
+export type { PickerKind } from './filterPickerItems';
 
-export const AttachKnowledgeModal = memo<AttachKnowledgeModalProps>(({ setOpen, open }) => {
-  const { t } = useTranslation('chat');
+const Content = memo<{ kind: PickerKind }>(({ kind }) => {
   const mobile = useServerConfigStore((s) => s.isMobile);
 
   return (
-    <Modal
-      allowFullscreen
-      footer={null}
-      onCancel={() => {
-        setOpen(false);
-      }}
-      open={open}
-      styles={{ body: { overflow: 'hidden' } }}
-      title={t('knowledgeBase.library.title')}
-      width={600}
+    <Flexbox
+      gap={mobile ? 8 : 16}
+      style={{ maxHeight: mobile ? '-webkit-fill-available' : 'inherit' }}
+      width={'100%'}
     >
-      <Flexbox
-        gap={mobile ? 8 : 16}
-        style={{ maxHeight: mobile ? '-webkit-fill-available' : 'inherit' }}
-        width={'100%'}
-      >
-        <List />
-      </Flexbox>
-    </Modal>
+      <List defaultKind={kind} />
+    </Flexbox>
   );
 });
+
+interface AttachKnowledgeModalOptions {
+  /** The tab to open on; "Add file" lands on files, everything else on libraries. */
+  kind?: PickerKind;
+}
+
+export const openAttachKnowledgeModal = ({
+  kind = 'library',
+}: AttachKnowledgeModalOptions = {}): ModalInstance =>
+  createModal({
+    content: <Content kind={kind} />,
+    footer: false,
+    styles: { content: { overflow: 'hidden' } },
+    title: t('knowledgeBase.picker.title', { ns: 'chat' }),
+    width: 600,
+  });

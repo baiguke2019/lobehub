@@ -1,18 +1,14 @@
-import { PGlite } from '@electric-sql/pglite';
-import { vector } from '@electric-sql/pglite/vector';
-import { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite';
-import { migrate as pgliteMigrate } from 'drizzle-orm/pglite/migrator';
 import { drizzle as nodeDrizzle } from 'drizzle-orm/node-postgres';
 import { migrate as nodeMigrate } from 'drizzle-orm/node-postgres/migrator';
-import { join } from 'node:path';
+import { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite';
+import { migrate as pgliteMigrate } from 'drizzle-orm/pglite/migrator';
 import { Pool as NodePool } from 'pg';
 
 import { serverDBEnv } from '@/config/db';
 
 import * as schema from '../schemas';
-import { LobeChatDatabase } from '../type';
-
-const migrationsFolder = join(__dirname, '../../migrations');
+import type { LobeChatDatabase } from '../type';
+import { createPGlite, migrationsFolder, readPGliteSnapshot } from './pgliteSnapshot';
 
 const isServerDBMode = process.env.TEST_SERVER_DB === '1';
 
@@ -41,10 +37,13 @@ export const getTestDB = async (): Promise<LobeChatDatabase> => {
   // Client DB mode (PGlite)
   if (testClientDB) return testClientDB as unknown as LobeChatDatabase;
 
-  const pglite = new PGlite({ extensions: { vector } });
+  const snapshot = readPGliteSnapshot();
+  const pglite = createPGlite(snapshot);
   testClientDB = pgliteDrizzle({ client: pglite, schema });
 
-  await pgliteMigrate(testClientDB, { migrationsFolder });
+  // The global setup's snapshot is already migrated; without it, migrate here.
+  // pg_search migrations skip themselves when the extension is unavailable, as in PGlite.
+  if (!snapshot) await pgliteMigrate(testClientDB, { migrationsFolder });
 
   return testClientDB as unknown as LobeChatDatabase;
 };

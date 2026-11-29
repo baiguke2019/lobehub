@@ -1,14 +1,14 @@
-import { ChatResponse } from 'ollama/browser';
+import type { ChatResponse } from 'ollama/browser';
 
-import { ChatStreamCallbacks } from '../../types';
+import type { ChatStreamCallbacks } from '../../types';
 import { nanoid } from '../../utils/uuid';
 import {
-  StreamContext,
-  StreamProtocolChunk,
-  createCallbacksTransformer,
-  createSSEProtocolTransformer,
-  generateToolCallId,
-} from './protocol';
+  createEventCallbacksTransformer,
+  createModelEventTransformer,
+  createSSEEncoder,
+} from './events';
+import type { StreamContext, StreamProtocolChunk } from './protocol';
+import { generateToolCallId } from './protocol';
 
 const transformOllamaStream = (chunk: ChatResponse, stack: StreamContext): StreamProtocolChunk => {
   if (chunk.message.thinking) {
@@ -23,7 +23,7 @@ const transformOllamaStream = (chunk: ChatResponse, stack: StreamContext): Strea
           name: value.function?.name ?? null,
         },
         id: generateToolCallId(index, value.function?.name),
-        index: index,
+        index,
         type: 'function',
       })),
       id: stack.id,
@@ -58,6 +58,7 @@ export const OllamaStream = (
   const streamStack: StreamContext = { id: 'chat_' + nanoid() };
 
   return res
-    .pipeThrough(createSSEProtocolTransformer(transformOllamaStream, streamStack))
-    .pipeThrough(createCallbacksTransformer(cb));
+    .pipeThrough(createModelEventTransformer(transformOllamaStream, streamStack))
+    .pipeThrough(createEventCallbacksTransformer(cb))
+    .pipeThrough(createSSEEncoder());
 };

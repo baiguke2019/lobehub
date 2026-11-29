@@ -1,25 +1,25 @@
-import { Button, Flexbox, Icon, Tag, Tooltip } from '@lobehub/ui';
-import { Badge } from 'antd';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
-import { BoltIcon, Loader2Icon, RotateCwIcon } from 'lucide-react';
+import { Badge, Button, cx, Flexbox, Icon, Spin, Tag, Tooltip } from '@lobehub/ui';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
+import { BoltIcon, RotateCwIcon } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { AsyncTaskStatus, type FileParsingTask } from '@/types/asyncTask';
+import { type FileParsingTask } from '@/types/asyncTask';
+import { AsyncTaskStatus } from '@/types/asyncTask';
 
 import EmbeddingStatus from './EmbeddingStatus';
 
-const styles = createStaticStyles(({ css }) => ({
-  errorReason: css`
-    padding: 4px;
-    border-radius: 4px;
-
-    font-family: monospace;
-    font-size: 12px;
-
-    background: ${cssVar.colorFillTertiary};
-  `,
-}));
+const styles = stylex.create({
+  errorReason: {
+    padding: '4px',
+    borderRadius: '4px',
+    fontFamily: 'monospace',
+    fontSize: '12px',
+    backgroundColor: cssVar.colorFillTertiary,
+    backgroundImage: 'none',
+  },
+});
 
 interface FileParsingStatusProps extends FileParsingTask {
   className?: string;
@@ -69,7 +69,7 @@ const FileParsingStatus = memo<FileParsingStatusProps>(
               <Flexbox gap={4}>
                 {t('FileParsingStatus.chunks.status.errorResult')}
                 {chunkingError && (
-                  <Flexbox className={styles.errorReason}>
+                  <Flexbox className={stylex.props(styles.errorReason).className}>
                     [{chunkingError.name}]:{' '}
                     {chunkingError.body && typeof chunkingError.body !== 'string'
                       ? chunkingError.body.detail
@@ -83,11 +83,11 @@ const FileParsingStatus = memo<FileParsingStatusProps>(
               {t('FileParsingStatus.chunks.status.error')}{' '}
               <Icon
                 icon={RotateCwIcon}
+                style={{ cursor: 'pointer' }}
+                title={t('retry', { ns: 'common' })}
                 onClick={() => {
                   onErrorClick?.('chunking');
                 }}
-                style={{ cursor: 'pointer' }}
-                title={t('retry', { ns: 'common' })}
               />
             </Tag>
           </Tooltip>
@@ -105,14 +105,12 @@ const FileParsingStatus = memo<FileParsingStatusProps>(
               >
                 <Tag
                   className={cx('chunk-tag', className)}
-                  icon={
-                    preparingEmbedding ? <Icon icon={Loader2Icon} spin /> : <Icon icon={BoltIcon} />
-                  }
+                  icon={preparingEmbedding ? <Spin size="small" /> : <Icon icon={BoltIcon} />}
+                  style={{ cursor: 'pointer' }}
+                  variant={'filled'}
                   onClick={() => {
                     onClick?.(AsyncTaskStatus.Success);
                   }}
-                  style={{ cursor: 'pointer' }}
-                  variant={'filled'}
                 >
                   {chunkCount}
                   {
@@ -121,17 +119,17 @@ const FileParsingStatus = memo<FileParsingStatusProps>(
                     // or if preparing the embedding
                     preparingEmbedding ? null : (
                       <Button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onEmbeddingClick?.();
-                        }}
+                        type={'link'}
                         style={{
                           fontSize: 12,
                           height: 'auto',
                           paddingBlock: 0,
                           paddingInline: '8px 0',
                         }}
-                        type={'link'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEmbeddingClick?.();
+                        }}
                       >
                         {t('FileParsingStatus.chunks.embeddings')}
                       </Button>

@@ -1,62 +1,51 @@
-import { type CreateNewEvalEvaluation, type RAGEvalDataSetItem } from '@lobechat/types';
-import type { SWRResponse } from 'swr';
-import { type StateCreator } from 'zustand/vanilla';
+import { type CreateNewEvalEvaluation } from '@lobechat/types';
 
-import { mutate, useClientDataSWR } from '@/libs/swr';
+import { mutate } from '@/libs/swr';
+import { ragEvalKeys } from '@/libs/swr/keys';
 import { ragEvalService } from '@/services/ragEval';
 import { type KnowledgeBaseStore } from '@/store/library/store';
+import { type StoreSetter } from '@/store/types';
 
-const FETCH_EVALUATION_LIST_KEY = 'FETCH_EVALUATION_LIST_KEY';
+type Setter = StoreSetter<KnowledgeBaseStore>;
+export const createRagEvalEvaluationSlice = (
+  set: Setter,
+  get: () => KnowledgeBaseStore,
+  _api?: unknown,
+) => new RAGEvalEvaluationActionImpl(set, get, _api);
 
-export interface RAGEvalEvaluationAction {
-  checkEvaluationStatus: (id: number) => Promise<void>;
+export class RAGEvalEvaluationActionImpl {
+  readonly #get: () => KnowledgeBaseStore;
 
-  createNewEvaluation: (params: CreateNewEvalEvaluation) => Promise<void>;
-  refreshEvaluationList: () => Promise<void>;
+  constructor(_set: Setter, get: () => KnowledgeBaseStore, _api?: unknown) {
+    void _set;
+    void _api;
+    this.#get = get;
+  }
 
-  removeEvaluation: (id: number) => Promise<void>;
-  runEvaluation: (id: number) => Promise<void>;
+  checkEvaluationStatus = async (id: string): Promise<void> => {
+    await ragEvalService.checkEvaluationStatus(id);
+  };
 
-  useFetchEvaluationList: (knowledgeBaseId: string) => SWRResponse<RAGEvalDataSetItem[]>;
+  createNewEvaluation = async (params: CreateNewEvalEvaluation): Promise<void> => {
+    await ragEvalService.createEvaluation(params);
+    await this.#get().refreshEvaluationList();
+  };
+
+  refreshEvaluationList = async (): Promise<void> => {
+    await mutate(ragEvalKeys.evaluationList());
+  };
+
+  removeEvaluation = async (id: string): Promise<void> => {
+    await ragEvalService.removeEvaluation(id);
+    // await this.#get().refreshEvaluationList();
+  };
+
+  runEvaluation = async (id: string): Promise<void> => {
+    await ragEvalService.startEvaluationTask(id);
+  };
 }
 
-export const createRagEvalEvaluationSlice: StateCreator<
-  KnowledgeBaseStore,
-  [['zustand/devtools', never]],
-  [],
-  RAGEvalEvaluationAction
-> = (set, get) => ({
-  checkEvaluationStatus: async (id) => {
-    await ragEvalService.checkEvaluationStatus(id);
-  },
-
-  createNewEvaluation: async (params) => {
-    await ragEvalService.createEvaluation(params);
-    await get().refreshEvaluationList();
-  },
-  refreshEvaluationList: async () => {
-    await mutate(FETCH_EVALUATION_LIST_KEY);
-  },
-
-  removeEvaluation: async (id) => {
-    await ragEvalService.removeEvaluation(id);
-    // await get().refreshEvaluationList();
-  },
-
-  runEvaluation: async (id) => {
-    await ragEvalService.startEvaluationTask(id);
-  },
-
-  useFetchEvaluationList: (knowledgeBaseId) =>
-    useClientDataSWR<RAGEvalDataSetItem[]>(
-      [FETCH_EVALUATION_LIST_KEY, knowledgeBaseId],
-      () => ragEvalService.getEvaluationList(knowledgeBaseId),
-      {
-        fallbackData: [],
-        onSuccess: () => {
-          if (!get().initDatasetList)
-            set({ initDatasetList: true }, false, 'useFetchDatasets/init');
-        },
-      },
-    ),
-});
+export type RAGEvalEvaluationAction = Pick<
+  RAGEvalEvaluationActionImpl,
+  keyof RAGEvalEvaluationActionImpl
+>;

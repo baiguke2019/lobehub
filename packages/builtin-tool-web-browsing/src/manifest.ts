@@ -1,5 +1,4 @@
-import { type BuiltinToolManifest } from '@lobechat/types';
-import dayjs from 'dayjs';
+import type { BuiltinToolManifest } from '@lobechat/types';
 
 import { systemPrompt } from './systemRole';
 import { WebBrowsingApiName } from './types';
@@ -7,52 +6,24 @@ import { WebBrowsingApiName } from './types';
 export const WebBrowsingManifest: BuiltinToolManifest = {
   api: [
     {
-      description:
-        'a search service. Useful for when you need to answer questions about current events. Input should be a search query. Output is a JSON array of the query results',
+      description: 'Search the web with automatic engine selection.',
       name: WebBrowsingApiName.search,
       parameters: {
         properties: {
           query: {
-            description: 'The search query',
+            description: 'Search query',
             type: 'string',
           },
           searchCategories: {
-            description: 'The search categories you can set:',
+            description: 'Optional categories',
             items: {
               enum: ['general', 'images', 'news', 'science', 'videos'],
               type: 'string',
             },
             type: 'array',
           },
-          searchEngines: {
-            description: 'The search engines you can use:',
-            items: {
-              enum: [
-                'google',
-                'bilibili',
-                'bing',
-                'duckduckgo',
-                'npm',
-                'pypi',
-                'github',
-                'arxiv',
-                'google scholar',
-                'z-library',
-                'reddit',
-                'imdb',
-                'brave',
-                'wikipedia',
-                'pinterest',
-                'unsplash',
-                'vimeo',
-                'youtube',
-              ],
-              type: 'string',
-            },
-            type: 'array',
-          },
           searchTimeRange: {
-            description: 'The time range you can set:',
+            description: 'Optional time range',
             enum: ['anytime', 'day', 'week', 'month', 'year'],
             type: 'string',
           },
@@ -62,13 +33,12 @@ export const WebBrowsingManifest: BuiltinToolManifest = {
       },
     },
     {
-      description:
-        'A crawler can visit page content. Output is a JSON object of title, content, url and website',
+      description: 'Crawl one absolute http(s) HTML/text webpage URL.',
       name: WebBrowsingApiName.crawlSinglePage,
       parameters: {
         properties: {
           url: {
-            description: 'The url need to be crawled',
+            description: 'Absolute http(s) URL to crawl',
             type: 'string',
           },
         },
@@ -77,14 +47,13 @@ export const WebBrowsingManifest: BuiltinToolManifest = {
       },
     },
     {
-      description:
-        'A crawler can visit multi pages. If need to visit multi website, use this one. Output is an array of JSON object of title, content, url and website',
+      description: 'Crawl multiple absolute http(s) HTML/text webpage URLs.',
       name: WebBrowsingApiName.crawlMultiPages,
       parameters: {
         properties: {
           urls: {
             items: {
-              description: 'The urls need to be crawled',
+              description: 'Absolute http(s) URL to crawl',
               type: 'string',
             },
             type: 'array',
@@ -98,8 +67,12 @@ export const WebBrowsingManifest: BuiltinToolManifest = {
   identifier: 'lobe-web-browsing',
   meta: {
     avatar: '🌐',
+    description:
+      'Search the web for current information and crawl web pages to extract content. Supports automatic engine selection, categories, and time ranges.',
+    readme:
+      'Search the web for current information and crawl web pages to extract content. Supports automatic engine selection, categories, and time ranges for comprehensive research.',
     title: 'Web Browsing',
   },
-  systemRole: systemPrompt(dayjs(new Date()).format('YYYY-MM-DD')),
+  systemRole: systemPrompt(),
   type: 'builtin',
 };

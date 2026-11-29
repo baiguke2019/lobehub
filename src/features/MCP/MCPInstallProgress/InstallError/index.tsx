@@ -20,15 +20,16 @@ const InstallError = memo<InstallErrorProps>(({ errorInfo, identifier }) => {
   return (
     <Flexbox gap={8}>
       <Alert
+        type="error"
+        variant={'borderless'}
         action={
           <Flexbox>
             <Button
-              color={'default'}
+              size={'small'}
+              type={'fill'}
               onClick={() => {
                 cancelInstallMCPPlugin(identifier);
               }}
-              size={'small'}
-              variant={'filled'}
             >
               {t('common:close')}
             </Button>
@@ -37,8 +38,6 @@ const InstallError = memo<InstallErrorProps>(({ errorInfo, identifier }) => {
         title={t('mcpInstall.installError', {
           detail: t(`mcpInstall.errorTypes.${errorInfo.type}`),
         })}
-        type="error"
-        variant={'borderless'}
       />
       {errorInfo.metadata && (
         <ErrorDetails errorInfo={errorInfo.metadata} errorMessage={errorInfo.message} />

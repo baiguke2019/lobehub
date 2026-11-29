@@ -3,7 +3,8 @@ import type { ModelRuntime } from '@lobechat/model-runtime';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { identityPrompt } from '../prompts';
-import { IdentityExtractor, IdentityExtractorTemplateProps } from './identity';
+import type { IdentityExtractorTemplateProps } from './identity';
+import { IdentityExtractor } from './identity';
 
 const runtimeMock = { generateObject: vi.fn() } as unknown as ModelRuntime;
 const extractorConfig = {
@@ -57,6 +58,7 @@ describe('IdentityExtractor', () => {
             relationship: 'self',
             role: 'developer',
             scoreConfidence: 0.8,
+            sourceIds: ['message-1'],
             sourceEvidence: null,
             type: 'personal',
           },
@@ -75,6 +77,7 @@ describe('IdentityExtractor', () => {
         schema: expect.objectContaining({ name: expect.stringContaining('identity') }),
         tools: undefined,
       }),
+      expect.objectContaining({ metadata: { trigger: 'memory' } }),
     );
     expect(result).toEqual(structuredResult);
   });
@@ -111,5 +114,35 @@ describe('IdentityExtractor', () => {
 
     expect(result).not.toBe('');
     expect(result).toBe(renderPlaceholderTemplate(identityPrompt, expectedProps));
+  });
+
+  it('keeps an identity whose role the model left as null', async () => {
+    const extractor = new IdentityExtractor(extractorConfig);
+    const identity = {
+      details: null,
+      memoryCategory: 'personal',
+      memoryType: 'fact',
+      summary: 'Summary',
+      tags: [],
+      title: 'Identity',
+      withIdentity: {
+        description: 'Description',
+        episodicDate: null,
+        extractedLabels: [],
+        relationship: 'self',
+        role: null,
+        scoreConfidence: 0.8,
+        sourceIds: [],
+        sourceEvidence: null,
+        type: 'personal',
+      },
+    };
+    (runtimeMock.generateObject as any) = vi
+      .fn()
+      .mockResolvedValue({ add: [identity], remove: null, update: null });
+
+    const result = await extractor.structuredCall(templateOptions);
+
+    expect(result.add?.[0]?.withIdentity.role).toBeNull();
   });
 });

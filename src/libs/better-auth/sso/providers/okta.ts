@@ -1,7 +1,7 @@
 import { authEnv } from '@/envs/auth';
 
-import { buildOidcConfig } from '../helpers';
-import type { GenericProviderDefinition } from '../types';
+import { buildOidcConfig, getStringClaim } from '../helpers';
+import { type GenericProviderDefinition } from '../types';
 
 const provider: GenericProviderDefinition<{
   AUTH_OKTA_ID: string;
@@ -15,8 +15,13 @@ const provider: GenericProviderDefinition<{
       issuer: env.AUTH_OKTA_ISSUER,
       overrides: {
         mapProfileToUser: (profile) => ({
-          email: profile.email,
-          name: profile.name ?? profile.preferred_username ?? profile.email ?? profile.sub,
+          email: profile.email ?? undefined,
+          name: getStringClaim(
+            profile.name,
+            profile.preferred_username,
+            profile.email,
+            profile.sub?.toString(),
+          ),
         }),
       },
       providerId: 'okta',

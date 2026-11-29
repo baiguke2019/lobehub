@@ -12,10 +12,8 @@
 ```plaintext
 apps/desktop/src/main/
 ├── appBrowsers.ts              # Core window management
-├── controllers/
-│   └── BrowserWindowsCtr.ts    # Window controller
-└── modules/
-    └── browserWindowManager.ts # Window manager module
+└── controllers/
+    └── BrowserWindowsCtr.ts    # Window controller
 ```
 
 ## Window Creation
@@ -131,8 +129,12 @@ const window = new BrowserWindow({
 ```
 
 ```css
-.titlebar { -webkit-app-region: drag; }
-.titlebar-button { -webkit-app-region: no-drag; }
+.titlebar {
+  -webkit-app-region: drag;
+}
+.titlebar-button {
+  -webkit-app-region: no-drag;
+}
 ```
 
 ## Best Practices
